@@ -38,6 +38,8 @@ import AppKit
         try testScreenFingerprint()
         try await testNorthLoop()
         try await testMossDirect()
+        try await testArgumentRepair()
+        try await testDecisionContinuity()
         print("PASS screen comparison, long scroll, alternate actions, stale frames, recovery, cancellation")
         try await testNorth()
         try await testAutomatic()

@@ -4,7 +4,7 @@
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.4.2 now supports single-model desktop control.** One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
+**OpenGlide 0.4.3 now supports single-model desktop control.** One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
 | Mode | Who chooses the next action? | API keys |
 | --- | --- | --- |
@@ -149,6 +149,10 @@ With desktop control and live video available, the bar shows **等待本轮响�
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
 2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It allows about 600 ms for video sampling before returning the tool result. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
 3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
+
+If speech is interrupted after a tool receipt, the client waits for a replacement reply tied to that request or the same turn. Pausing, stopping, or giving a new instruction cancels the pending step. MOSS response events determine when a reply ends. Silence, speech and captions do not set a per-reply deadline. A submitted tool result still requires a matching receipt within 15 seconds, and the overall task limit still applies.
+
+For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. This counts toward the recovery limit below. Permission failures, unsupported apps or shortcuts, and actions already sent to macOS are never retried by this mechanism.
 
 If MOSS skips the browser for a clear lookup request or stops midway through a task, OpenGlide can ask it to resume **up to twice per user instruction**. It skips recovery after an explicit cancellation or refusal. The entire task, including recovery, stays within **24 tool decisions and 110 seconds**. Direct-control tasks make no requests to NorthGate.
 

@@ -61,7 +61,19 @@ final class MossClient {
         var requested = false
         var called = false
         var answer = ""
+        var turn: String?
     }
+
+    // A confirmed call remains cancellable until the next action is accepted,
+    // even if the server replaces its spoken response in the meantime.
+    private struct DesktopContinuation {
+        let call: String
+        let event: String
+        let turn: String?
+        var awaitingRun = false
+        var allowTurnMatch = true
+    }
+
     private struct State {
         var phase = Phase.idle
         var settings = JSON()
@@ -79,6 +91,8 @@ final class MossClient {
         var desktopReply: DesktopReply?
         var desktopAction: (call: String, response: String?)?
         var sameRunReady = false
+        var continuation: DesktopContinuation?
+        var retiredHandoffTurns = Set<String>()
         var directControl = false
         var calls = [String: CallState]()
         var taskByCall = [String: ToolTask]()
@@ -287,7 +301,16 @@ final class MossClient {
             // Remember cancellation even if the full call hasn't arrived yet.
             if !notifyServer || status != nil { state.calls[id] = .cancelled(reason) }
             return
-        case .confirmed, .cancelled: return
+        case .confirmed:
+            // A task cancellation is authoritative even if speech is changing runs.
+            guard !notifyServer, reason != "superseded", state.directControl,
+                  state.continuation?.call == id else { return }
+            state.calls[id] = .cancelled(reason)
+            invalidateDesktopReply()
+            MossTrace.shared?.local(.cancelled, call: id)
+            onDesktopReplyEnded?(false, "")
+            return
+        case .cancelled: return
         case .received, .submitted: state.calls[id] = .cancelled(reason)
         }
         if notifyServer && status == .received {
@@ -309,6 +332,7 @@ final class MossClient {
         guard state.directControl, state.phase == .live, state.screen == .streaming,
               state.activeTools.contains("desktop") else { return }
         let event = "check-" + UUID().uuidString
+        state.continuation = nil
         state.awaitingDecision = true
         state.desktopEvent = event
         send(["action":"response.create","event_id":event,
@@ -320,8 +344,10 @@ final class MossClient {
     /// partial. Preserve a fresh unclaimed speech run until input.completed
     /// supplies the authoritative turn → run association.
     func invalidateDesktopReply(nextVoice: String? = nil, allowEarlyRun: Bool = false) {
+        if let turn = state.continuation?.turn { state.retiredHandoffTurns.insert(turn) }
         if let reply = state.desktopReply {
-            let early = nextVoice != nil && reply.eligible && !reply.requested
+            let sameTurn = reply.turn != nil && reply.turn == state.continuation?.turn
+            let early = nextVoice != nil && reply.eligible && !reply.requested && !sameTurn
                 && !reply.called && reply.run != state.voiceRun
             if early {
                 // While the previous user task is still open this run is
@@ -329,9 +355,14 @@ final class MossClient {
                 state.desktopReply?.eligible = allowEarlyRun && reply.answer.isEmpty
             } else {
                 state.retiredRuns.insert(reply.run)
-                state.desktopReply = nil
+                if state.continuation != nil, let turn = reply.turn { state.retiredHandoffTurns.insert(turn) }
+                // A late tool can lack run_id. Keep its old owner ineligible
+                // until the next response or input.completed claims the turn.
+                if nextVoice != nil, state.continuation != nil { state.desktopReply?.eligible = false }
+                else { state.desktopReply = nil }
             }
         }
+        state.continuation = nil
         state.voiceTurn = nextVoice
         state.voiceFinal = false
         state.earlyOutcome = nil
@@ -342,8 +373,14 @@ final class MossClient {
         state.desktopEvent = nil
     }
 
+    private static func turnID(_ raw: Any?) -> String? {
+        if let id = raw as? String, !id.isEmpty { return id }
+        if let id = raw as? NSNumber, CFGetTypeID(id) != CFBooleanGetTypeID() { return id.stringValue }
+        return nil
+    }
+
     private func completeVoiceInput(_ data: JSON) {
-        guard state.directControl, let turn = data["turn"] as? String ?? (data["turn"] as? NSNumber)?.stringValue,
+        guard state.directControl, let turn = Self.turnID(data["turn"] ?? data["turn_id"]),
               state.voiceTurn == "in-" + turn, state.desktopEvent == nil, state.desktopAction == nil else { return }
         guard state.voiceFinal else {
             state.earlyOutcome = data
@@ -355,7 +392,12 @@ final class MossClient {
             state.voiceTurn = nil
             state.voiceRun = run
             if let old = state.desktopReply, old.run != run { state.retiredRuns.insert(old.run) }
-            state.desktopReply = DesktopReply(run:run,eligible:true)
+            if state.desktopReply?.run == run {
+                state.desktopReply?.eligible = true
+                if state.desktopReply?.turn == nil { state.desktopReply?.turn = turn }
+            } else {
+                state.desktopReply = DesktopReply(run:run,eligible:true,turn:turn)
+            }
         case "no_response":
             invalidateDesktopReply()
             onVoiceSkipped?(!(data["item_id"] as? String ?? "").isEmpty)
@@ -519,11 +561,11 @@ final class MossClient {
 
     private func handleLiveEvent(_ action: String, _ data: JSON) {
         let run = data["run_id"] as? String
-        let turn = data["turn_id"] as? String
+        let turn = Self.turnID(data["turn_id"] ?? data["turn"])
         switch action {
         case "input.transcript.updated", "input.transcript.done", "input.transcript.revised":
             guard let text = data["text"] as? String else { return }
-            let id = data["turn"] as? String ?? (data["turn"] as? NSNumber)?.stringValue ?? state.inputID
+            let id = Self.turnID(data["turn"] ?? data["turn_id"]) ?? state.inputID
             let final = !action.hasSuffix(".updated")
             state.inputID = final ? UUID().uuidString : id
             onTranscript?(true, "in-" + id, text, final)
@@ -537,10 +579,29 @@ final class MossClient {
         case "input.completed":
             completeVoiceInput(data)
         case "response.created":
-            guard let run else { return }
+            guard let run, !run.isEmpty else { return }
             if state.activeTools.contains("desktop"), data["kind"] as? String != "backchannel" {
                 let event = (data["client_event_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                let wrongEvent = event != nil && event != state.desktopEvent
+                let malformed = data["client_event_id"] != nil && !(data["client_event_id"] is String)
+                    && !(data["client_event_id"] is NSNull)
+                if let step = state.continuation, step.awaitingRun {
+                    // An explicit event id wins. Without one, only the same
+                    // non-empty turn can continue an interrupted response.
+                    let matches = event.map { $0 == step.event }
+                        ?? (step.allowTurnMatch && turn != nil && turn == step.turn)
+                    guard matches, !malformed, !state.retiredRuns.contains(run) else {
+                        MossTrace.shared?.local(.handoffRejected, call: step.call)
+                        // A different voice turn may be announced before its
+                        // transcript. Only input.completed may claim it later.
+                        if malformed || event != nil || turn == nil { state.retiredRuns.insert(run) }
+                        return
+                    }
+                    MossTrace.shared?.local(.handoffMatched, call: step.call)
+                    state.continuation?.awaitingRun = false
+                } else if event == nil, let turn, state.retiredHandoffTurns.contains(turn) {
+                    state.retiredRuns.insert(run)
+                }
+                let wrongEvent = malformed || (event != nil && event != state.desktopEvent)
                 let wrongVoice = state.desktopEvent == nil && state.voiceRun != nil && state.voiceRun != run
                 if wrongEvent || wrongVoice || state.retiredRuns.contains(run) {
                     MossTrace.shared?.local(.staleEvent, value: wrongEvent ? 1 : (wrongVoice ? 2 : 3))
@@ -553,12 +614,14 @@ final class MossClient {
                 if state.desktopReply?.run != run {
                     if let old = state.desktopReply { state.retiredRuns.insert(old.run) }
                     state.sameRunReady = false
-                    state.desktopReply = DesktopReply(run:run,eligible:true,requested:event != nil)
+                    state.desktopReply = DesktopReply(run:run,eligible:true,requested:event != nil,turn:turn)
+                } else if let turn {
+                    state.desktopReply?.turn = turn
                 }
             }
             state.outputID = run
         case "output.transcript.updated", "output.transcript.done", "response.interrupted":
-            if action == "response.interrupted" { finishDesktopReply(run,completed:false) }
+            if action == "response.interrupted" { finishDesktopReply(run, completed:false, interrupted:true, turn:turn) }
             if action == "response.interrupted", let run, let turn, state.playback[run] != nil {
                 stop(run, turn: turn)
             }
@@ -566,7 +629,9 @@ final class MossClient {
             let id = run ?? turn ?? state.outputID
             let final = !action.hasSuffix(".updated")
             state.outputID = final ? UUID().uuidString : id
-            if id == state.desktopReply?.run { state.desktopReply?.answer = String(text.prefix(600)) }
+            if id == state.desktopReply?.run {
+                state.desktopReply?.answer = String(text.prefix(600))
+            }
             onTranscript?(false, "out-" + id, text, final)
         case "response.audio.started", "response.audio.context", "response.audio.done":
             guard let run, let turn, !state.stopped.contains(run) else { return }
@@ -580,9 +645,17 @@ final class MossClient {
             }
         case "response.audio.stop":
             if let run, let turn { stop(run, turn: turn) }
+        case "response.cancelled":
+            // The server withdrew a queued response before a run started.
+            guard state.directControl, let event = data["client_event_id"] as? String,
+                  event == state.desktopEvent, state.desktopAction == nil || state.continuation != nil else { return }
+            invalidateDesktopReply()
+            onDesktopReplyEnded?(false, "")
         case "response.ended":
-            finishDesktopReply(run,completed:(data["status"] as? String ?? "completed") == "completed")
-            if data["status"] as? String == "failed" { onWarning?("模型未能完成本轮回复。") }
+            let status = data["status"] as? String ?? "completed"
+            // An unspoken response can be merged into its successor.
+            finishDesktopReply(run, completed:status == "completed", interrupted:status == "aborted", turn:turn)
+            if status == "failed" { onWarning?("模型未能完成本轮回复。") }
         case "response.function_call_arguments.done":
             handleCall(data)
         case "response.function_call.cancel_requested":
@@ -610,7 +683,7 @@ final class MossClient {
         }
     }
 
-    private func finishDesktopReply(_ run: String?, completed: Bool) {
+    private func finishDesktopReply(_ run: String?, completed: Bool, interrupted: Bool = false, turn: String? = nil) {
         guard let reply = state.desktopReply, reply.run == run, reply.eligible else {
             MossTrace.shared?.local(.replyIgnored)
             return
@@ -618,9 +691,21 @@ final class MossClient {
         MossTrace.shared?.local(.replyEnded, value: completed ? 1 : 0)
         state.desktopReply?.eligible = false
         if state.voiceRun == run { state.voiceRun = nil }
+        if interrupted, state.directControl, reply.called, state.sameRunReady,
+           let step = state.continuation {
+            // A late subtitle from the interrupted run is not a final answer.
+            // Keep the existing deadline and do not send another response.create.
+            state.continuation?.awaitingRun = true
+            state.continuation?.allowTurnMatch = turn == nil || turn == step.turn
+            state.retiredRuns.insert(reply.run)
+            state.sameRunReady = false
+            MossTrace.shared?.local(.handoffPending, call: step.call)
+            return
+        }
         // An async effect can close its spoken turn while the tool is still
         // running. Only consume a spoken answer from *after* its receipt.
-        if !reply.called || (state.sameRunReady && !reply.answer.isEmpty) {
+        if !reply.called || (state.sameRunReady && (!completed || !reply.answer.isEmpty)) {
+            state.continuation = nil
             onDesktopReplyEnded?(completed,reply.answer)
         }
         state.sameRunReady = false
@@ -666,8 +751,11 @@ final class MossClient {
         let name = item["name"] as? String ?? ""
         // run_id and response_id have different scopes. Reject explicit stale
         // owners before an old revision can cancel the current action.
-        if name == "desktop", let owner = item["run_id"] as? String ?? runID,
-           state.retiredRuns.contains(owner) || (state.desktopReply.map { $0.run != owner } ?? false) {
+        let owner = item["run_id"] as? String ?? runID
+        let staleOwner = owner.map { run in
+            state.retiredRuns.contains(run) || (state.desktopReply.map { $0.run != run } ?? false)
+        } ?? false
+        if name == "desktop", state.continuation?.awaitingRun == true || staleOwner {
             state.calls[id] = .received
             MossTrace.shared?.local(.stale, call: id)
             sendToolResult(callID:id,output:"此调用来自旧指令，未执行。",continueConversation:false)
@@ -725,6 +813,7 @@ final class MossClient {
             }
             if let response, !response.isEmpty { state.desktopResponses.insert(response) }
             state.sameRunReady = false
+            state.continuation = nil
             state.desktopAction = (id,response)
             state.desktopReply?.called = true
         }
@@ -753,6 +842,9 @@ final class MossClient {
             if state.activeTools.contains("desktop") {
                 let event = "step-" + UUID().uuidString
                 state.desktopEvent = event
+                if state.directControl {
+                    state.continuation = DesktopContinuation(call:id, event:event, turn:state.desktopReply?.turn)
+                }
                 request["event_id"] = event
             }
             send(request)

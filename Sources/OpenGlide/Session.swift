@@ -79,6 +79,7 @@ final class Session: ObservableObject {
     private var pendingFrame: UUID?
     private var deliveredFrame: ScreenFingerprint?
     var receiptTimeout: TimeInterval = 15
+    var directTimeLimit = MossDirect.maximumDuration
     #if TESTING
     var requestFrameOverride: ((UUID) -> Void)?
     #endif
@@ -711,9 +712,11 @@ final class Session: ObservableObject {
         MossTrace.shared?.local(.waitingReply, value: turn.steps)
         activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · 等续答")
         watchdog?.cancel()
-        let limit = min(receiptTimeout,turn.remaining)
-        watchdog = Task { [weak self,weak turn] in
-            try? await Task.sleep(for:.seconds(limit))
+        // Only server events decide when a response ends. Speech, silence
+        // and captions do not start or extend a separate decision timer.
+        let limit = turn.remaining
+        watchdog = Task { [weak self, weak turn] in
+            try? await Task.sleep(for: .seconds(limit))
             guard !Task.isCancelled, let self, let turn, self.direct === turn,
                   turn.pendingCall == nil else { return }
             MossTrace.shared?.local(.noResponse, value: turn.steps)
@@ -741,7 +744,7 @@ final class Session: ObservableObject {
             // The first voice fragment already retired the previous turn.
             // Its response.created may be in flight when the final text arrives.
             if !voice { cancelDirect() }
-            let turn = MossDirect(request:content)
+            let turn = MossDirect(request:content, timeLimit:directTimeLimit)
             direct = turn
             if turn.expectsAction && desktopAvailable && sharing && screenPhase == .sent {
                 awaitDecision(turn)
@@ -986,9 +989,12 @@ final class Session: ObservableObject {
             guard let self, self.actionSequence == sequence, self.direct === turn else { return }
             let response: String
             do {
-                if let report = args["result"] as? String,
-                   [self.key,self.northKey].compactMap({ try? MossAccess.token($0) }).contains(where:report.contains) {
-                    throw MossDirect.Halt("拒绝回传包含 API 密钥的报告。")
+                // Reject credentials even in fields a malformed action should not have.
+                let secrets = [self.key,self.northKey].compactMap { try? MossAccess.token($0) }
+                for field in ["result", "remaining", "text", "url"] {
+                    if let text = args[field] as? String, secrets.contains(where: text.contains) {
+                        throw MossDirect.Halt("拒绝处理包含 API 密钥的动作。")
+                    }
                 }
                 response = try await turn.step(args, snapshot: {
                     try await self.directSnapshot(call)
@@ -998,7 +1004,7 @@ final class Session: ObservableObject {
                         throw MossDirect.Halt("看屏后前台应用已变化，未执行。")
                     }
                     if let text = action.reviewText,
-                       [self.key,self.northKey].compactMap({ try? MossAccess.token($0) }).contains(where:text.contains) {
+                       secrets.contains(where: text.contains) {
                         throw MossDirect.Halt("拒绝输入包含 API 密钥的内容。")
                     }
                     MossTrace.shared?.local(.executing, call: call)

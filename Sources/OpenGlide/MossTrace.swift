@@ -13,6 +13,7 @@ final class MossTrace {
         case focus, permission, badArguments, extraArguments, unsupported, safety, frameTimeout
         case replyIgnored, replyEnded, recovery, review, toolsReady, directControl, automatic
         case screenFPS, screenSize, frameAge, staleEvent, skipped, screenFailed, missingInput, busy
+        case argumentRepair, handoffPending, handoffMatched, handoffRejected
     }
 
     static let shared: MossTrace? = {
@@ -37,7 +38,7 @@ final class MossTrace {
         "media.mode", "mic_state", "video.state", "response.audio.started", "response.audio.done",
         "response.audio.stop", "input.transcript.done", "input.transcript.revised",
         "input.completed", "output.transcript.done", "response.create", "response.created",
-        "response.ended", "response.done", "response.cancel", "response.interrupted",
+        "response.ended", "response.done", "response.cancel", "response.cancelled", "response.interrupted",
         "response.function_call_arguments.done", "response.function_call.cancel_requested",
         "session.tool_task.cancel", "session.tool_task.updated", "conversation.item.create",
         "conversation.item.created", "error"
