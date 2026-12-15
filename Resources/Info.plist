@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>org.openglide.desktop</string>
+  <key>CFBundleName</key><string>OpenGlide</string>
+  <key>CFBundleDisplayName</key><string>OpenGlide</string>
+  <key>CFBundleExecutable</key><string>OpenGlide</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
+  <key>CFBundleVersion</key><string>7</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>开启语音会话后，OpenGlide 将麦克风声音实时发送到 MOSS-Live，用于对话与语音指令。</string>
+  <key>NSScreenCaptureUsageDescription</key><string>会话共享主屏时，MOSS-Live 接收实时画面，执行任务时 NorthCUA 接收截图。设置里的截图自检仅在本地运行。</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 OpenGlide contributors. MIT License.</string>
+</dict></plist>

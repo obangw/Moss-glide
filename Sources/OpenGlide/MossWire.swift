@@ -1,0 +1,210 @@
+import Foundation
+
+// https://platform.moss.cn/en/docs/reference/moss-live
+struct MossVideoConfig {
+    let fps, bitrateKbps, maxLongSide, keyframeIntervalMs: Int
+
+    static let request = MossVideoConfig(fps: 6, bitrateKbps: 1200, maxLongSide: 960, keyframeIntervalMs: 2000)
+
+    var settings: [String: Any] {
+        ["codecs": ["h264"], "fps": fps, "bitrate_kbps": bitrateKbps,
+         "max_long_side": maxLongSide, "keyframe_interval_ms": keyframeIntervalMs]
+    }
+
+    static func configurationError(_ data: [String: Any]) -> String? {
+        guard let raw = data["error"], !(raw is NSNull) else { return nil }
+        if let message = raw as? String {
+            let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : String(trimmed.prefix(150))
+        }
+        if let error = raw as? [String: Any],
+           let message = error["message"] as? String ?? error["code"] as? String, !message.isEmpty {
+            return String(message.prefix(150))
+        }
+        return "服务未接受媒体配置"
+    }
+
+    static func negotiated(_ data: [String: Any]) -> Self? {
+        guard configurationError(data) == nil, let video = data["video"] as? [String: Any],
+              let stream = video["stream"] as? [String: Any],
+              let codec = stream["codec"] as? String,
+              ["h264", "h.264"].contains(codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        else { return nil }
+        // Only omitted tuning fields get local defaults. A list of available
+        // codecs is never evidence that the server selected one.
+        func setting(_ key: String, default fallback: Int, range: ClosedRange<Int>) -> Int? {
+            guard let raw = stream[key], !(raw is NSNull) else { return fallback }
+            let value: Int?
+            if let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() {
+                value = number as? Int
+            } else if let string = raw as? String {
+                value = Int(string.trimmingCharacters(in: .whitespacesAndNewlines))
+            } else { return nil }
+            guard let value, range.contains(value) else { return nil }
+            return value
+        }
+        guard let fps = setting("fps", default: request.fps, range: 1...30),
+              let bitrate = setting("bitrate_kbps", default: request.bitrateKbps, range: 16...4000),
+              let size = setting("max_long_side", default: request.maxLongSide, range: 128...1920),
+              let interval = setting("keyframe_interval_ms", default: request.keyframeIntervalMs, range: 1000...60000)
+        else { return nil }
+        return Self(fps: fps, bitrateKbps: bitrate, maxLongSide: size, keyframeIntervalMs: interval)
+    }
+
+    // tagged-v1 screen packet: tag | UInt64 LE at 16 kHz | flags | H.264 Annex B.
+    static func packet(_ frame: Data, samples: UInt64, keyFrame: Bool) -> Data {
+        var data = Data(capacity: frame.count + 10)
+        data.append(MossStream.screen.rawValue)
+        withUnsafeBytes(of: samples.littleEndian) { data.append(contentsOf: $0) }
+        data.append(keyFrame ? 1 : 0)
+        data.append(frame)
+        return data
+    }
+}
+
+enum MossStream: UInt8 {
+    case microphone = 0x00, screen = 0x06
+
+    func matches(_ message: URLSessionWebSocketTask.Message) -> Bool {
+        guard case .data(let bytes) = message else { return false }
+        return bytes.first == rawValue
+    }
+}
+
+@MainActor
+protocol MossTransport: AnyObject {
+    typealias Message = URLSessionWebSocketTask.Message
+    var onMessage: ((Message) -> Void)? { get set }
+    var onFailure: ((String) -> Void)? { get set }
+    var rejection: MossAccess.Handshake? { get }
+    func start()
+    func send(_ message: Message, onSent: (() -> Void)?)
+    func discard(_ stream: MossStream)
+    func close()
+}
+
+extension MossTransport {
+    var rejection: MossAccess.Handshake? { nil }
+    func send(_ message: Message) { send(message, onSent: nil) }
+}
+
+@MainActor
+final class MossSocket: MossTransport {
+    var onMessage: ((Message) -> Void)?
+    var onFailure: ((String) -> Void)?
+    private(set) var rejection: MossAccess.Handshake?
+    private let session: URLSession
+    private let socket: URLSessionWebSocketTask
+    private var pending: [(message: Message, onSent: (() -> Void)?)] = []
+    private var sending = false
+    private var closing = false
+    private var finished = false
+    private var closeTimeout: Task<Void, Never>?
+
+    init(request: URLRequest) {
+        session = MossAccess.session()
+        socket = session.webSocketTask(with: request)
+        socket.maximumMessageSize = 4 * 1024 * 1024
+    }
+
+    func start() {
+        socket.resume()
+        Task {
+            do {
+                while !finished {
+                    let message = try await socket.receive()
+                    if closing {
+                        // The receipt is the last message. Never dispatch old tool calls after hang-up.
+                        if case .string(let raw) = message,
+                           let value = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
+                           value["action"] as? String == "session.closed" {
+                            finish()
+                        }
+                    } else {
+                        onMessage?(message)
+                    }
+                }
+            } catch { fail() }
+        }
+    }
+
+    func send(_ message: Message, onSent: (() -> Void)?) {
+        guard !finished, !closing else { return }
+        // A stalled network must not turn live input into a growing backlog of stale actions.
+        guard pending.count < 90 else { fail("网络拥塞，已停止本次会话。"); return }
+        pending.append((message, onSent))
+        drain()
+    }
+
+    func discard(_ stream: MossStream) {
+        // A frame already handed to URLSession cannot be recalled. Remove all still in our FIFO.
+        pending.removeAll { stream.matches($0.message) }
+    }
+
+    private func drain() {
+        guard !sending else { return }
+        sending = true
+        Task {
+            defer { sending = false }
+            do {
+                while !finished, !pending.isEmpty {
+                    let next = pending.removeFirst()
+                    try await socket.send(next.message)
+                    if !finished, !closing { next.onSent?() }
+                }
+            } catch { fail() }
+        }
+    }
+
+    func close() {
+        guard !finished, !closing else { return }
+        closing = true
+        onMessage = nil
+        onFailure = nil
+        pending = [(.string(#"{"action":"session.close"}"#), nil)]
+        drain()
+        closeTimeout = Task {
+            try? await Task.sleep(for: .seconds(5))
+            if !Task.isCancelled { finish() }
+        }
+    }
+
+    private func fail(_ reason: String? = nil) {
+        guard !finished else { return }
+        let status = (socket.response as? HTTPURLResponse)?.statusCode
+        let description: String
+        switch status {
+        case 401, 403:
+            if let response = socket.response as? HTTPURLResponse {
+                rejection = MossAccess.Handshake(response)
+            }
+            description = "实时握手被拒绝（HTTP \(status ?? 0)）。"
+        case 402: description = "MOSS 返回 HTTP 402，请检查账户计费状态。"
+        case 407: description = "网络代理要求认证（HTTP 407），请检查系统代理。"
+        case 429: description = "MOSS 限流，请稍后重试。"
+        default:
+            if socket.closeCode.rawValue == 1013 {
+                description = "MOSS 服务繁忙或连接数已达上限，请稍后再试。"
+            } else if let status, status >= 400 {
+                description = "MOSS 连接失败（HTTP \(status)）。"
+            } else {
+                description = "MOSS 连接中断，请检查网络和 API Key 后重试。"
+            }
+        }
+        let callback = onFailure
+        finish()
+        callback?(reason ?? description)
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        closeTimeout?.cancel()
+        closeTimeout = nil
+        pending.removeAll()
+        onMessage = nil
+        onFailure = nil
+        socket.cancel(with: .normalClosure, reason: nil)
+        session.invalidateAndCancel()
+    }
+}
