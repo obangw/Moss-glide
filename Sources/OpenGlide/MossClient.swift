@@ -173,6 +173,7 @@ final class MossClient {
             fail("无法编码 MOSS 请求。")
             return
         }
+        MossTrace.shared?.wire(true, json)
         transport?.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
@@ -221,6 +222,7 @@ final class MossClient {
         transport?.send(.data(packet)) { [weak self] in
             guard let self, self.state.screen == .writing(id) else { return }
             self.state.screen = .streaming
+            MossTrace.shared?.local(.frameFirst)
             self.onFirstScreenFrameSent?()
         }
     }
@@ -266,6 +268,7 @@ final class MossClient {
 
     func sendToolResult(callID: String, output: String, continueConversation: Bool = true) {
         guard state.calls[callID] == .received else { return }
+        MossTrace.shared?.local(.submitted, call: callID, value: continueConversation ? 1 : 0)
         state.calls[callID] = .submitted(continueConversation: continueConversation)
         send(["action": "conversation.item.create",
               "item": ["type": "function_call_output", "call_id": callID, "output": output]])
@@ -414,6 +417,7 @@ final class MossClient {
         case .string(let raw):
             guard let json = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? JSON,
                   let action = json["action"] as? String else { fail("收到无效的 MOSS 事件。"); return }
+            MossTrace.shared?.wire(false, json)
             handle(action, json["data"] as? JSON ?? [:])
         @unknown default: break
         }
@@ -539,6 +543,7 @@ final class MossClient {
                 let wrongEvent = event != nil && event != state.desktopEvent
                 let wrongVoice = state.desktopEvent == nil && state.voiceRun != nil && state.voiceRun != run
                 if wrongEvent || wrongVoice || state.retiredRuns.contains(run) {
+                    MossTrace.shared?.local(.staleEvent, value: wrongEvent ? 1 : (wrongVoice ? 2 : 3))
                     // A delayed announcement must not replace the new live run.
                     if wrongEvent { state.retiredRuns.insert(run) }
                     if state.desktopReply == nil { state.desktopReply = DesktopReply(run:run,eligible:false) }
@@ -606,7 +611,11 @@ final class MossClient {
     }
 
     private func finishDesktopReply(_ run: String?, completed: Bool) {
-        guard let reply = state.desktopReply, reply.run == run, reply.eligible else { return }
+        guard let reply = state.desktopReply, reply.run == run, reply.eligible else {
+            MossTrace.shared?.local(.replyIgnored)
+            return
+        }
+        MossTrace.shared?.local(.replyEnded, value: completed ? 1 : 0)
         state.desktopReply?.eligible = false
         if state.voiceRun == run { state.voiceRun = nil }
         // An async effect can close its spoken turn while the tool is still
@@ -646,14 +655,21 @@ final class MossClient {
     }
 
     private func handleCall(_ item: JSON, summary: Bool = false, responseID: String? = nil, runID: String? = nil) {
-        guard let id = item["call_id"] as? String, !id.isEmpty,
-              state.calls[id] == nil || state.calls[id] == .awaitingMetadata else { return }
+        guard let id = item["call_id"] as? String, !id.isEmpty else {
+            MossTrace.shared?.local(.invalid)
+            return
+        }
+        guard state.calls[id] == nil || state.calls[id] == .awaitingMetadata else {
+            MossTrace.shared?.local(.duplicate, call: id)
+            return
+        }
         let name = item["name"] as? String ?? ""
         // run_id and response_id have different scopes. Reject explicit stale
         // owners before an old revision can cancel the current action.
         if name == "desktop", let owner = item["run_id"] as? String ?? runID,
            state.retiredRuns.contains(owner) || (state.desktopReply.map { $0.run != owner } ?? false) {
             state.calls[id] = .received
+            MossTrace.shared?.local(.stale, call: id)
             sendToolResult(callID:id,output:"此调用来自旧指令，未执行。",continueConversation:false)
             return
         }
@@ -679,6 +695,7 @@ final class MossClient {
               let raw = item["arguments"] as? String,
               let args = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? JSON,
               let onTool else {
+            MossTrace.shared?.local(.invalid, call: id)
             sendToolResult(callID: id, output: "调用失败，工具不可用或参数无效。", continueConversation:false)
             return
         }
@@ -688,6 +705,7 @@ final class MossClient {
             if state.directControl, let previous = state.desktopAction, let status = state.calls[previous.call] {
                 switch status {
                 case .received, .submitted(continueConversation:true):
+                    MossTrace.shared?.local(.busy, call: id)
                     sendToolResult(callID:id,output:"上一操作仍在等待回执，未执行。",continueConversation:false)
                     return
                 default: break
@@ -700,6 +718,8 @@ final class MossClient {
                   state.desktopReply?.eligible != false,
                   state.desktopReply?.called != true || state.sameRunReady,
                   !reused || current else {
+                MossTrace.shared?.local(.rejected, call: id, value: state.awaitingDecision ? 1 :
+                    (state.desktopReply?.eligible == false ? 2 : (state.desktopReply?.called == true && !state.sameRunReady ? 3 : 4)))
                 sendToolResult(callID:id, output:"旧回复或未收到操作回执，未执行。", continueConversation:false)
                 return
             }
@@ -708,6 +728,7 @@ final class MossClient {
             state.desktopAction = (id,response)
             state.desktopReply?.called = true
         }
+        MossTrace.shared?.local(.accepted, call: id)
         onTool(id, name, args)
     }
 
@@ -726,6 +747,7 @@ final class MossClient {
                 state.sameRunReady = true
                 state.desktopReply?.answer = ""
             }
+            MossTrace.shared?.local(.received, call: id)
             onToolContinued?(id)
             var request: JSON = ["action": "response.create", "response": ["call_ids": [id]]]
             if state.activeTools.contains("desktop") {

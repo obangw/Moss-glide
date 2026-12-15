@@ -96,6 +96,8 @@ final class MossSocket: MossTransport {
     private let session: URLSession
     private let socket: URLSessionWebSocketTask
     private var pending: [(message: Message, onSent: (() -> Void)?)] = []
+    private var traceStart = ProcessInfo.processInfo.systemUptime
+    private var frames = 0, videoBytes = 0, audioBytes = 0
     private var sending = false
     private var closing = false
     private var finished = false
@@ -118,6 +120,7 @@ final class MossSocket: MossTransport {
                         if case .string(let raw) = message,
                            let value = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
                            value["action"] as? String == "session.closed" {
+                            MossTrace.shared?.wire(false, value)
                             finish()
                         }
                     } else {
@@ -133,12 +136,35 @@ final class MossSocket: MossTransport {
         // A stalled network must not turn live input into a growing backlog of stale actions.
         guard pending.count < 90 else { fail("网络拥塞，已停止本次会话。"); return }
         pending.append((message, onSent))
+        if pending.count.isMultiple(of: 10) { MossTrace.shared?.local(.backlog, value: pending.count) }
         drain()
     }
 
     func discard(_ stream: MossStream) {
         // A frame already handed to URLSession cannot be recalled. Remove all still in our FIFO.
         pending.removeAll { stream.matches($0.message) }
+    }
+
+    private func measure(_ message: Message, since start: TimeInterval, trace: MossTrace) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if now - start >= 0.15 { trace.local(.slowWrite, value: Int((now - start) * 1000)) }
+        if case .data(let bytes) = message {
+            if bytes.first == MossStream.screen.rawValue {
+                frames += 1
+                videoBytes += bytes.count
+            } else if bytes.first == MossStream.microphone.rawValue {
+                audioBytes += bytes.count
+            }
+        }
+        if now - traceStart >= 2 {
+            trace.local(.videoFrames, value: frames)
+            trace.local(.videoBytes, value: videoBytes)
+            trace.local(.audioBytes, value: audioBytes)
+            frames = 0
+            videoBytes = 0
+            audioBytes = 0
+            traceStart = now
+        }
     }
 
     private func drain() {
@@ -149,7 +175,9 @@ final class MossSocket: MossTransport {
             do {
                 while !finished, !pending.isEmpty {
                     let next = pending.removeFirst()
+                    let start = MossTrace.shared == nil ? 0 : ProcessInfo.processInfo.systemUptime
                     try await socket.send(next.message)
+                    if let trace = MossTrace.shared { measure(next.message, since: start, trace: trace) }
                     if !finished, !closing { next.onSent?() }
                 }
             } catch { fail() }
@@ -159,6 +187,7 @@ final class MossSocket: MossTransport {
     func close() {
         guard !finished, !closing else { return }
         closing = true
+        MossTrace.shared?.wire(true, ["action": "session.close"])
         onMessage = nil
         onFailure = nil
         pending = [(.string(#"{"action":"session.close"}"#), nil)]
@@ -199,6 +228,7 @@ final class MossSocket: MossTransport {
     private func finish() {
         guard !finished else { return }
         finished = true
+        MossTrace.shared?.local(.disconnected, value: socket.closeCode.rawValue)
         closeTimeout?.cancel()
         closeTimeout = nil
         pending.removeAll()

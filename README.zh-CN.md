@@ -158,6 +158,20 @@ open .build/OpenGlide.app
 
 ## 常见问题
 
+### 离线排查桌面操作
+
+诊断默认关闭。构建后退出已运行的应用，在仓库根目录执行以下命令。退出应用会清空内存里的 MOSS 密钥。
+
+```sh
+trace_dir="$(mktemp -d)"
+open --stdout "$trace_dir/events.jsonl" .build/OpenGlide.app --args --moss-trace
+echo "$trace_dir/events.jsonl"
+```
+
+确认首页显示「诊断」后复现问题，再点「结束」。本地日志记录事件时间、动作类型、帧数和回执。使用相同的本地 `call` 编号匹配 `submitted` 和 `received`。`frameSent` 仅表示客户端已写出该帧，无法证明远端解码成功或点击命中目标。
+
+日志不含密钥、对话原文、截图、音频和原始工具参数，但会反映操作习惯。请妥善保管，用完后删除。如 macOS 重启应用后「诊断」字样消失，请退出并重新运行命令。
+
 ### MOSS 显示认证失败，如何定位？
 
 首页「检测连接」使用相同的 Bearer 鉴权头，先请求 [模型列表](https://platform.moss.cn/docs/reference/models/)，再尝试 [实时 WebSocket 握手](https://platform.moss.cn/docs/reference/moss-live)。检测不发送 `attach_session`、音视频或桌面内容。HTTP 101 说明握手成功，实际会话的工具注册、音视频协商和可用额度仍需分别核对。

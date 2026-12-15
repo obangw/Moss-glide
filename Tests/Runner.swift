@@ -27,6 +27,8 @@ import AppKit
         print("PASS authorization headers, key normalization, handshake diagnostics and redaction")
         try testMoss()
         print("PASS MOSS-Live protocol")
+        try testMossTrace()
+        print("PASS MOSS trace filtering, redaction and call correlation")
         try testDesktop()
         print("PASS desktop validation")
         try testMedia()

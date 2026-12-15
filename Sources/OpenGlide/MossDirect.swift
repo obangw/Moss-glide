@@ -137,6 +137,7 @@ final class MossDirect {
         guard missed || unfinished || scrollPending || (steps > 0 && (reply.isEmpty || progress.contains(where:reply.contains))) else { return nil }
         guard recoveries < 2 else { throw Halt("MOSS 没有继续本机操作，已停止重试。") }
         recoveries += 1
+        MossTrace.shared?.local(.recovery, value: recoveries)
         let context: String
         if missed { context = "本轮检索还没有本机浏览器操作。先通过 desktop 的 open_url 在 Mac 上打开来源或检索页。" }
         else if scrollPending { context = "用户要求的向下滚动尚未执行。核实目标页面后用 desktop 的 scroll 继续，不要重复打开网页。" }
@@ -158,6 +159,7 @@ final class MossDirect {
                   !raw.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
                   args["blocked"] == nil || args["blocked"] is Bool else { throw Halt("无效的任务报告。") }
             let blocked = args["blocked"] as? Bool == true
+            MossTrace.shared?.local(.finishing, call: pendingCall, value: blocked ? 1 : 0)
             if !blocked && ((lookup && !hasLocalAction) || scrollPending) {
                 guard let prompt = try recovery(after:"") else { throw Halt("未通过本机浏览器核实，停止查询。") }
                 return prompt
@@ -180,6 +182,7 @@ final class MossDirect {
             if attempts.wouldReplay(action, on:before) {
                 unfinished = true
                 blocked += 1
+                MossTrace.shared?.local(.blocked, call: pendingCall, value: blocked)
                 guard blocked <= 2 else { throw Halt("相同画面下没有可继续的新操作。") }
                 status(prefix + "换方法")
                 _ = try await refresh(450)
@@ -196,6 +199,7 @@ final class MossDirect {
             settle = action.opensApplication ? 700 : 350
         } else {
             guard waits < 3 else { throw Halt("多次等待后画面没有变化。") }
+            MossTrace.shared?.local(.waiting, call: pendingCall)
             receipt = "已等待页面加载。"
             settle = 800
         }
@@ -205,9 +209,11 @@ final class MossDirect {
         try Task.checkCancellation()
         let next = unfinished || scrollPending ? "还有未完成的要求，请立即选择下一个 desktop 动作。" : "若尚有未完成的要求立即调用 desktop 继续，否则用 finish 报告结果。"
         if before.resembles(after) {
+            MossTrace.shared?.local(.unchanged, call: pendingCall)
             if waiting { waits += 1 } else { stalls += 1 }
             return receipt + " 画面暂无明显变化。加载中用 wait，避免重复动作。" + next
         }
+        MossTrace.shared?.local(.changed, call: pendingCall)
         stalls = 0
         blocked = 0
         waits = 0

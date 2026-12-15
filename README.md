@@ -211,6 +211,20 @@ The build targets your Mac's architecture. By default the script uses ad hoc sig
 
 ## Troubleshooting
 
+### Check a desktop session offline
+
+Tracing is off by default. After building, quit any running copy and launch from the repository root. Quitting clears the MOSS key from memory.
+
+```sh
+trace_dir="$(mktemp -d)"
+open --stdout "$trace_dir/events.jsonl" .build/OpenGlide.app --args --moss-trace
+echo "$trace_dir/events.jsonl"
+```
+
+Look for **诊断** on the home screen. Reproduce the problem and end the session. The local file records event timing, action types, frame counts and acknowledgments. Match each `submitted` to `received` by the local `call` number. A `frameSent` event confirms a local write. It cannot confirm remote decoding or a correct click.
+
+The trace excludes credentials, transcripts, screenshots, audio and raw tool arguments. It may reveal activity patterns. Keep it private and delete it when finished. If macOS restarts the app without **诊断**, quit and run the command again.
+
 ### MOSS rejects the API key
 
 **检测连接 (Check connection)** uses the same Bearer token for the [model list](https://platform.moss.cn/docs/reference/models/) and the [realtime WebSocket handshake](https://platform.moss.cn/docs/reference/moss-live). The check sends no `attach_session`, audio, video, or desktop content. HTTP 101 confirms the handshake. Tool registration, media negotiation, and quota are checked separately during a session.

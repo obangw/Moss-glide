@@ -163,7 +163,7 @@ final class ScreenFrames {
 }
 
 private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
-    typealias ActionFrame = (id: UUID, fingerprint: ScreenFingerprint)
+    typealias ActionFrame = (id: UUID, fingerprint: ScreenFingerprint, sampleTime: TimeInterval)
     let queue = DispatchQueue(label:"org.openglide.screen",qos:.userInitiated)
     let displayID: CGDirectDisplayID
     private let bounds: CGRect
@@ -175,6 +175,7 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private let onError: (String) -> Void
     private let onVideoError: (String) -> Void
     private var latest: CVPixelBuffer?
+    private var latestTime: TimeInterval = 0
     private var lastPreview = -Double.infinity
     private var lastEncoded = -Double.infinity
     private var force = true
@@ -247,8 +248,9 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         case .started, .complete:
             guard let image = sample.imageBuffer, CVPixelBufferGetWidth(image) > 1, CVPixelBufferGetHeight(image) > 1 else { return }
             latest = image
-            if active { encode() }
             let now = ProcessInfo.processInfo.systemUptime
+            latestTime = now
+            if active { encode() }
             if now-lastPreview >= 0.33 {
                 do {
                     let preview = try frames.jpeg(image,limit:640)
@@ -277,7 +279,7 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             // subsequent dependent frames remain decodable.
             let action = actionID.flatMap { id -> ActionFrame? in
                 guard let jpeg = try? frames.jpeg(latest,limit:1536) else { return nil }
-                return (id, ScreenFingerprint(jpeg))
+                return (id, ScreenFingerprint(jpeg), latestTime)
             }
             lastEncoded = ProcessInfo.processInfo.systemUptime
             // Bind the ID to this submission. Earlier in-flight frames and idle
@@ -397,6 +399,7 @@ final class ScreenIO {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == id, self.activeVideo else { return }
                     if let action, key {
+                        MossTrace.shared?.local(.frameAge, value: Int((ProcessInfo.processInfo.systemUptime - action.sampleTime) * 1000))
                         self.onActionFrame(action.id,data,action.fingerprint)
                     } else {
                         self.onFrame(data,key)

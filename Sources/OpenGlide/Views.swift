@@ -139,7 +139,7 @@ struct HomeView: View {
                         Text("OpenGlide").font(.system(size: 29, weight: .bold, design: .rounded)).tracking(-0.7)
                         HStack(spacing: 7) {
                             Text("实时桌面助手").font(.system(size: 13, weight: .medium)).tracking(1.6)
-                            Text("v0.4.2").font(.system(size: 10, weight: .medium, design: .monospaced))
+                            Text(MossTrace.shared == nil ? "v0.4.2" : "v0.4.2 诊断").font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(Color.ink.opacity(0.76))
                         }
                     }.padding(.top, 8).padding(.leading, 7).allowsHitTesting(false)
