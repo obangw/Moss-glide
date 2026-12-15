@@ -4,7 +4,14 @@
 
 OpenSkydive 是一款可以说话或打字操作的 macOS 桌面助手。你可以让它打开网页、滚动浏览、汇总看到的内容。主屏字幕只显示助手的回复。
 
-**OpenGlide 0.4.2 预览版默认使用「MOSS 直控」**。只需一把 MOSS API 密钥，[MOSS-Live 1.1](https://platform.moss.cn/docs/models/moss-live-1.1) 就能与你对话，根据主屏实时视频逐步选择桌面动作。也可选择「NorthCUA 级联」，由 NorthCUA-Pro 规划下一步。两种模式都由 Mac 上的 Swift 客户端校验并执行动作。
+**OpenGlide 0.4.2 现已支持单模型桌面控制。** 一把 MOSS API Key 就能完成对话和电脑操作。[MOSS-Live 1.1](https://platform.moss.cn/docs/models/moss-live-1.1) 根据共享的主屏画面选择动作，再查看更新后的画面，决定下一步。
+
+| 模式 | 谁来决定下一步 | 所需密钥 |
+| --- | --- | --- |
+| **单模型** · MOSS 直控（默认） | MOSS-Live 负责对话，并根据实时视频选择桌面动作。 | 只需 MOSS |
+| **双模型** · NorthCUA 级联 | MOSS-Live 负责对话和派发任务，NorthCUA-Pro 根据截图逐步规划操作。 | MOSS 和 NorthGate |
+
+两种模式都由 Mac 上的 Swift 客户端校验并执行动作。单模型会话不会向 NorthGate 发送请求。要切换模式，请先结束会话，再点右上角 **齿轮 → 桌面控制方式**。
 
 ![OpenGlide](Resources/Summit.png)
 
@@ -34,8 +41,6 @@ OpenSkydive 是一款可以说话或打字操作的 macOS 桌面助手。你可�
 2. 点右上角齿轮，在「桌面控制方式」中保留「MOSS 直控」即可。选择「NorthCUA 级联」后会出现「NorthCUA API Key」输入框，请填入有权使用 `NorthCUA-Pro` 的 [NorthGate](https://northgate.xiaobei.top/) 密钥。
 3. 若要逐次审核动作，请在齿轮设置中关闭「自动执行桌面操作」。
 4. 返回首页，点「开始会话」。按 macOS 提示允许麦克风和屏幕录制访问。鼠标与键盘操作需要辅助功能权限，可在齿轮设置中点「申请辅助功能权限」。
-
-会话期间保持所选模式。要切换模式，请先结束会话，再回到齿轮设置选择另一种模式。
 
 选择「NorthCUA 级联」后，可点「测试定位」单独检查 NorthCUA。它会向 NorthGate 发送一张本地生成的红蓝圆点图，请模型标出红色圆心。这次测试会联网，可能计费，不读取真实桌面，也不移动鼠标。
 

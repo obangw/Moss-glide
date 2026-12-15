@@ -4,7 +4,14 @@
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**The OpenGlide 0.4.2 preview defaults to MOSS 直控 (MOSS direct control).** One MOSS API key covers conversation and desktop control. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) uses the live video of your main display to choose one action at a time. You can also select **NorthCUA 级联 (NorthCUA cascade)** to have NorthCUA-Pro plan the steps. The Swift client checks and executes actions on your Mac in both modes.
+**OpenGlide 0.4.2 now supports single-model desktop control.** One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
+
+| Mode | Who chooses the next action? | API keys |
+| --- | --- | --- |
+| **Single model** · MOSS 直控 (default) | MOSS-Live handles conversation and desktop actions using live video. | MOSS only |
+| **Two models** · NorthCUA 级联 | MOSS-Live handles conversation and passes the task to NorthCUA-Pro, which uses screenshots to plan each step. | MOSS and NorthGate |
+
+The Swift client validates and executes actions on your Mac in both modes. Single-model sessions make no requests to NorthGate. To switch modes, end the session and open **⚙ → 桌面控制方式 (Desktop control mode)**.
 
 ![OpenSkydive desktop assistant](Resources/Summit.png)
 
@@ -58,7 +65,7 @@ The home screen starts with **麦克风 (Microphone)**, **共享主屏幕 (Share
 3. To review each action first, turn off **自动执行桌面操作 (Run desktop actions automatically)** in settings.
 4. Return to the home screen and click **开始会话 (Start session)**. Grant the [permissions](#permissions) needed for your chosen mode.
 
-OpenGlide keeps the selected mode throughout the session. To switch, end the session and choose the other mode in settings. Turning off screen sharing on the home screen also turns off desktop control.
+Turning off screen sharing on the home screen also turns off desktop control.
 
 In **NorthCUA 级联**, the optional **测试定位 (Test pointing)** check sends a generated image of two dots to NorthGate and asks the model to locate the red one. This may use API credits. Your screen and pointer stay untouched.
 
