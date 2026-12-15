@@ -1,8 +1,8 @@
-# Moss Glide
+# OpenSkydive
 
 [English](README.md) · **简体中文**
 
-Moss Glide 是一款可以说话或打字操作的 macOS 桌面助手。你可以让它打开网页、滚动浏览、汇总看到的内容。主屏字幕只显示助手的回复。
+OpenSkydive 是一款可以说话或打字操作的 macOS 桌面助手。你可以让它打开网页、滚动浏览、汇总看到的内容。主屏字幕只显示助手的回复。
 
 **OpenGlide 0.4.2 预览版默认使用「MOSS 直控」**。只需一把 MOSS API 密钥，[MOSS-Live 1.1](https://platform.moss.cn/docs/models/moss-live-1.1) 就能与你对话，根据主屏实时视频逐步选择桌面动作。也可选择「NorthCUA 级联」，由 NorthCUA-Pro 规划下一步。两种模式都由 Mac 上的 Swift 客户端校验并执行动作。
 
@@ -75,7 +75,7 @@ Moss Glide 是一款可以说话或打字操作的 macOS 桌面助手。你可�
 
 如果 MOSS 跳过了你明确要求的网页查询，或执行到一半就停下，客户端可以请求 MOSS 继续，**每条用户指令合计最多两次**。明确取消或拒绝后不会自动恢复。计入恢复过程后，每条指令仍限 **最多 24 次工具决策、110 秒**。直控任务不请求 NorthGate。
 
-手动复测 [Issue #3](https://github.com/obangw/moss-glide/issues/3) 时，等底栏显示「共享 · 直控」后，只发送一次下面的指令。观察 MOSS 是否在本机浏览器打开 arXiv，无需追加指令就继续滚动。对照页面核实答复中滚动前后的标题。
+手动复测 [Issue #3](https://github.com/obangw/OpenSkydive/issues/3) 时，等底栏显示「共享 · 直控」后，只发送一次下面的指令。观察 MOSS 是否在本机浏览器打开 arXiv，无需追加指令就继续滚动。对照页面核实答复中滚动前后的标题。
 
 > 查一下 arXiv 最新论文，读出前两篇标题，往下滚一屏，再读出新出现的标题。
 
@@ -99,7 +99,7 @@ Moss Glide 是一款可以说话或打字操作的 macOS 桌面助手。你可�
    > 打开 https://www.apple.com/ ，读出首屏的一个标题，向下滚动一屏，再读出新出现的一个标题。不要点击链接。
 
 2. 对照网页核实两个标题，记录首次动作的等待时间、是否重复操作，以及第二个标题是否确实在滚动后出现。
-3. 结束会话，恢复相同的起始画面，选择「NorthCUA 级联」并填入 NorthGate 密钥。重新开始会话，等底栏显示「共享 · 级联」后输入同一条指令。欢迎将脱敏后的对比结果补充到 [Issue #1](https://github.com/obangw/moss-glide/issues/1)。
+3. 结束会话，恢复相同的起始画面，选择「NorthCUA 级联」并填入 NorthGate 密钥。重新开始会话，等底栏显示「共享 · 级联」后输入同一条指令。欢迎将脱敏后的对比结果补充到 [Issue #1](https://github.com/obangw/OpenSkydive/issues/1)。
 
 ## 主屏显示与接管
 
@@ -138,8 +138,8 @@ OpenGlide 通过 `CGPreflightScreenCaptureAccess` 检查录屏权限，必要时
 运行应用需要 macOS 14 或更高版本。从源码构建需要 Xcode 或 Command Line Tools。项目以 Swift 5 语言模式编译，只使用系统框架。已下载源码的用户可在仓库根目录从 `make test` 开始。
 
 ```sh
-git clone https://github.com/obangw/moss-glide.git
-cd moss-glide
+git clone https://github.com/obangw/OpenSkydive.git
+cd OpenSkydive
 make test
 make build
 open .build/OpenGlide.app
@@ -192,7 +192,7 @@ open .build/OpenGlide.app
 
 ## 参与开发
 
-先在 [GitHub Issues](https://github.com/obangw/moss-glide/issues) 描述需求和验收方法，再从最新的 `main` 创建分支。完成后向 `main` 提交 Pull Request，在描述里写上 `Closes #问题编号` 并附上测试结果。请区分模拟测试和真实接口联调，提交前移除敏感信息。
+先在 [GitHub Issues](https://github.com/obangw/OpenSkydive/issues) 描述需求和验收方法，再从最新的 `main` 创建分支。完成后向 `main` 提交 Pull Request，在描述里写上 `Closes #问题编号` 并附上测试结果。请区分模拟测试和真实接口联调，提交前移除敏感信息。
 
 ## 源码与许可
 
