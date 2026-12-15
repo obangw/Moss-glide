@@ -29,7 +29,7 @@ final class GlideApp: NSObject, NSApplicationDelegate {
     private var handler: EventHandlerRef?
 
     func applicationDidFinishLaunching(_ n: Notification) {
-        s.northKey = NorthCredential.load()
+        MossTrace.shared?.local(.launched)
         let size = GlideRoot.standard
         let area = NSScreen.screens.first?.visibleFrame ?? CGRect(x: 0,y: 0,width: 1000,height: 768)
         panel = GlidePanel(contentRect: CGRect(origin: CGPoint(x: area.maxX - size.width - 28,

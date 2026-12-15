@@ -46,6 +46,7 @@ enum AnnexB {
         guard CMBlockBufferCopyDataBytes(data, atOffset: 0, dataLength: length,
                                         destination: &bytes) == noErr else { return nil }
         var offset = 0
+        var hasIDR = false
         while offset < length {
             guard offset + Int(width) <= length else { return nil }
             var size = 0
@@ -54,11 +55,12 @@ enum AnnexB {
                 offset += 1
             }
             guard size > 0, size <= length - offset else { return nil }
+            if bytes[offset] & 0x1f == 5 { hasIDR = true }
             result.append(contentsOf: marker)
             result.append(contentsOf: bytes[offset..<(offset + size)])
             offset += size
         }
-        return (result, key)
+        return (result, key && hasIDR)
     }
 }
 
@@ -161,17 +163,19 @@ final class ScreenFrames {
 }
 
 private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    typealias ActionFrame = (id: UUID, fingerprint: ScreenFingerprint, sampleTime: TimeInterval)
     let queue = DispatchQueue(label:"org.openglide.screen",qos:.userInitiated)
     let displayID: CGDirectDisplayID
     private let bounds: CGRect
     private let frames = ScreenFrames()
     private let videoSize: CGSize
     private var encoder: ScreenEncoder?
-    private let onFrame: (Data,Bool) -> Void
+    private let onFrame: (Data,Bool,ActionFrame?) -> Void
     private let onPreview: (Data) -> Void
     private let onError: (String) -> Void
     private let onVideoError: (String) -> Void
     private var latest: CVPixelBuffer?
+    private var latestTime: TimeInterval = 0
     private var lastPreview = -Double.infinity
     private var lastEncoded = -Double.infinity
     private var force = true
@@ -179,7 +183,7 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private var stopped = false
     private var heartbeat: DispatchSourceTimer?
 
-    init(displayID:CGDirectDisplayID, encoder:ScreenEncoder?, size:CGSize, frame:@escaping(Data,Bool)->Void,
+    init(displayID:CGDirectDisplayID, encoder:ScreenEncoder?, size:CGSize, frame:@escaping(Data,Bool,ActionFrame?)->Void,
          preview:@escaping(Data)->Void, error:@escaping(String)->Void, videoError:@escaping(String)->Void) {
         self.displayID = displayID
         self.bounds = CGDisplayBounds(displayID)
@@ -214,6 +218,10 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
     }
 
+    func requestActionFrame(_ id: UUID) {
+        queue.async { [weak self] in self?.encode(actionID:id) }
+    }
+
     func disableVideo() {
         queue.async { [weak self] in
             self?.heartbeat?.cancel()
@@ -240,8 +248,9 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         case .started, .complete:
             guard let image = sample.imageBuffer, CVPixelBufferGetWidth(image) > 1, CVPixelBufferGetHeight(image) > 1 else { return }
             latest = image
-            if active { encode() }
             let now = ProcessInfo.processInfo.systemUptime
+            latestTime = now
+            if active { encode() }
             if now-lastPreview >= 0.33 {
                 do {
                     let preview = try frames.jpeg(image,limit:640)
@@ -256,7 +265,7 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
     }
 
-    private func encode() {
+    private func encode(actionID: UUID? = nil) {
         guard let latest, let encoder, active, !stopped else { return }
         guard displayID == CGMainDisplayID(), CGDisplayBounds(displayID) == bounds else {
             onError("主显示器发生变化，请重新开启屏幕共享。")
@@ -264,9 +273,19 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
         do {
             let resized = try frames.resized(latest,size:videoSize)
+            // Use the same source buffer that produced the resized IDR. Keep
+            // snapshot resolution so pre-action fingerprints are comparable.
+            // If JPEG conversion fails, still send the IDR as ordinary video so
+            // subsequent dependent frames remain decodable.
+            let action = actionID.flatMap { id -> ActionFrame? in
+                guard let jpeg = try? frames.jpeg(latest,limit:1536) else { return nil }
+                return (id, ScreenFingerprint(jpeg), latestTime)
+            }
             lastEncoded = ProcessInfo.processInfo.systemUptime
-            encoder.encode(resized,time:CMClockGetTime(CMClockGetHostTimeClock()),forceKey:force,
-                           output:onFrame,failure:onVideoError)
+            // Bind the ID to this submission. Earlier in-flight frames and idle
+            // refreshes share the ordered encoder but cannot satisfy this request.
+            encoder.encode(resized,time:CMClockGetTime(CMClockGetHostTimeClock()),forceKey:force || actionID != nil,
+                           output:{ [onFrame] data,key in onFrame(data,key,action) },failure:onVideoError)
             force = false
         } catch { onVideoError(error.localizedDescription) }
     }
@@ -288,6 +307,7 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 @MainActor
 final class ScreenIO {
     var onFrame: (Data,Bool) -> Void = { _,_ in }
+    var onActionFrame: (UUID,Data,ScreenFingerprint) -> Void = { _,_,_ in }
     var onPreview: (Data) -> Void = { _ in }
     var onError: (String) -> Void = { _ in }
     var onVideoError: (String) -> Void = { _ in }
@@ -375,10 +395,15 @@ final class ScreenIO {
                         fps:video.fps,bitrateKbps:video.bitrateKbps,keyframeIntervalMs:video.keyframeIntervalMs)
                 } catch { videoIssue = error.localizedDescription }
             }
-            let output = ScreenSink(displayID:CGMainDisplayID(),encoder:encoder,size:videoSize) { [weak self] data,key in
+            let output = ScreenSink(displayID:CGMainDisplayID(),encoder:encoder,size:videoSize) { [weak self] data,key,action in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == id, self.activeVideo else { return }
-                    self.onFrame(data,key)
+                    if let action, key {
+                        MossTrace.shared?.local(.frameAge, value: Int((ProcessInfo.processInfo.systemUptime - action.sampleTime) * 1000))
+                        self.onActionFrame(action.id,data,action.fingerprint)
+                    } else {
+                        self.onFrame(data,key)
+                    }
                 }
             } preview: { [weak self] data in
                 DispatchQueue.main.async { [weak self] in
@@ -424,6 +449,11 @@ final class ScreenIO {
     }
 
     func forceKeyframe() { if activeVideo { sink?.requestKeyframe() } }
+
+    /// Re-encode the latest authorized frame, including when a static display is idle.
+    func requestActionFrame(_ id: UUID) {
+        if activeVideo { sink?.requestActionFrame(id) }
+    }
 
     func disableVideo() {
         activeVideo = false

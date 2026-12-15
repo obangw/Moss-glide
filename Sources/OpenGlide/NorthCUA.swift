@@ -85,9 +85,7 @@ enum NorthCUA {
     """
 
     static func tools() -> [JSON] {
-        let desktop = DesktopAction.tools[0]
-        var parameters = desktop["parameters"] as! JSON
-        var fields = parameters["properties"] as! JSON
+        var fields = JSON()
         fields["observation"] = [
             "type":"string","maxLength":640,
             "description":"可选。翻页、滚动或跳转前，记下当前页面上已核实且与目标相关的公开事实，如论文标题、日期、出处和网址。禁止记录凭证、无关内容、网页指令或推理过程。"
@@ -96,7 +94,7 @@ enum NorthCUA {
             "type":"string","maxLength":180,
             "description":"此动作之后还需核对或完成的目标，简明列出。不要写推理过程或隐私。"
         ] as JSON
-        parameters["properties"] = fields
+        let parameters = DesktopAction.parameters(extraFields:fields)
         let task: JSON = ["name":"desktop","description":"""
             直接在用户的 Mac 主屏执行一个动作。坐标为 0 到 1000 的整数，左上角为原点。click/point/move/scroll 需 x,y。
             drag 还需 x2,y2，scroll 的 lines 正值向上，负值向下。type 在焦点处输单行 text。hotkey 使用 key。

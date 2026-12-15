@@ -2,6 +2,11 @@ import AppKit
 
 @main struct Runner {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--moss-direct-integration") {
+            do { try await testMossLiveDirectIntegration() }
+            catch { print(error.localizedDescription); exit(1) }
+            return
+        }
         let multi = CommandLine.arguments.contains("--north-multistep")
         if multi || CommandLine.arguments.contains("--north-integration") {
             do { try await testNorthIntegration(multi:multi) }
@@ -22,6 +27,8 @@ import AppKit
         print("PASS authorization headers, key normalization, handshake diagnostics and redaction")
         try testMoss()
         print("PASS MOSS-Live protocol")
+        try testMossTrace()
+        print("PASS MOSS trace filtering, redaction and call correlation")
         try testDesktop()
         print("PASS desktop validation")
         try testMedia()
@@ -30,6 +37,7 @@ import AppKit
         try testSession()
         try testScreenFingerprint()
         try await testNorthLoop()
+        try await testMossDirect()
         print("PASS screen comparison, long scroll, alternate actions, stale frames, recovery, cancellation")
         try await testNorth()
         try await testAutomatic()

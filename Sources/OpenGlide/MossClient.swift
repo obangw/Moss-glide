@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class MossClient {
     typealias JSON = [String: Any]
+    static let videoSampleMilliseconds = 500
     private(set) var rejection: MossAccess.Handshake?
     var onReady: ((MossVideoConfig?) -> Void)?
     var onAudio: ((Data, @escaping () -> Void) -> Void)?
@@ -15,7 +16,10 @@ final class MossClient {
     var onTranscript: ((_ user: Bool, _ id: String, _ text: String, _ isFinal: Bool) -> Void)?
     var onTool: ((_ callID: String, _ name: String, _ args: JSON) -> Void)?
     var onToolCancelled: ((_ callID: String) -> Void)?
-    var onToolsReady: ((_ northCUARegistered: Bool) -> Void)?
+    var onToolsReady: ((_ registered: Bool) -> Void)?
+    var onToolContinued: ((_ callID: String) -> Void)?
+    var onVoiceSkipped: ((_ inHistory: Bool) -> Void)?
+    var onDesktopReplyEnded: ((_ completed: Bool, _ answer: String) -> Void)?
     var onError: ((String) -> Void)?
     var onWarning: ((String) -> Void)?
 
@@ -51,12 +55,31 @@ final class MossClient {
         var done = false
         init(turn: String) { self.turn = turn }
     }
+    private struct DesktopReply {
+        let run: String
+        var eligible: Bool
+        var requested = false
+        var called = false
+        var answer = ""
+    }
     private struct State {
         var phase = Phase.idle
         var settings = JSON()
         var activeTools = Set<String>()
         var asyncTools = Set<String>()
-        var requestedNorth = false
+        var requestedTool: String?
+        var desktopResponses = Set<String>()
+        var desktopEvent: String?
+        var voiceTurn: String?
+        var voiceFinal = false
+        var earlyOutcome: JSON?
+        var awaitingDecision = false
+        var voiceRun: String?
+        var retiredRuns = Set<String>()
+        var desktopReply: DesktopReply?
+        var desktopAction: (call: String, response: String?)?
+        var sameRunReady = false
+        var directControl = false
         var calls = [String: CallState]()
         var taskByCall = [String: ToolTask]()
         var taskHeads = [String: TaskHead]()
@@ -92,10 +115,16 @@ final class MossClient {
         catch { onError?(error.localizedDescription); return }
         let request = MossAccess.request(.realtime, token: key)
         state.phase = .attaching
-        state.requestedNorth = tools.contains { $0["name"] as? String == "north_cua" }
-        let role = state.requestedNorth
-            ? "你是 OpenGlide，负责与用户对话并调度 Mac 桌面任务。用户需要操作电脑或查找最新信息时，整合上下文，把完整目标交给 north_cua。只依据真实工具结果报告任务进展或完成情况。"
-            : "你是 OpenGlide，用户的 Mac 桌面协作助手。按当前可用工具与用户设置提供帮助，无法执行的操作要如实说明。"
+        state.requestedTool = tools.first?["name"] as? String
+        state.directControl = state.requestedTool == "desktop" && tools.first?["read_only"] as? Bool == false
+        let role: String
+        if state.requestedTool == "north_cua" {
+            role = "你是 OpenGlide，所有查询和操作只交给本机 north_cua，禁止内置搜索和云端浏览。只依据真实工具结果汇报。"
+        } else if state.directControl {
+            role = "你是 OpenGlide，用户的 Mac 桌面协作助手。" + MossDirect.localOnly
+        } else {
+            role = "你是 OpenGlide。仅按当前可用工具与用户设置提供帮助，不用云端搜索替代桌面操作。"
+        }
         state.settings = ["reply_language": "zh", "instructions": instructions, "tools": tools,
                           "persona": ["name": "OpenGlide", "prompt": role]]
         let connection = makeTransport(request)
@@ -144,6 +173,7 @@ final class MossClient {
             fail("无法编码 MOSS 请求。")
             return
         }
+        MossTrace.shared?.wire(true, json)
         transport?.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
@@ -178,10 +208,13 @@ final class MossClient {
         transport?.send(.data(Data([MossStream.microphone.rawValue]) + pcm))
     }
 
-    func sendVideo(_ annexB: Data, keyFrame: Bool) {
+    func sendVideo(_ annexB: Data, keyFrame: Bool, onSent: (() -> Void)? = nil) {
         guard state.screen.enabled, !annexB.isEmpty, state.screen != .awaitingKeyframe || keyFrame else { return }
         let packet = MossVideoConfig.packet(annexB, samples: captureSamples, keyFrame: keyFrame)
-        guard state.screen == .awaitingKeyframe else { transport?.send(.data(packet)); return }
+        guard state.screen == .awaitingKeyframe else {
+            transport?.send(.data(packet), onSent: state.screen == .streaming ? onSent : nil)
+            return
+        }
         // Closing or reopening the screen invalidates a previous in-flight write.
         // This confirms a local WebSocket write, not remote decoding.
         let id = UUID()
@@ -189,6 +222,7 @@ final class MossClient {
         transport?.send(.data(packet)) { [weak self] in
             guard let self, self.state.screen == .writing(id) else { return }
             self.state.screen = .streaming
+            MossTrace.shared?.local(.frameFirst)
             self.onFirstScreenFrameSent?()
         }
     }
@@ -197,7 +231,9 @@ final class MossClient {
         guard state.phase == .live, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard text.unicodeScalars.count <= 8000 else { onWarning?("单次输入最多 8000 个字符。"); return }
         guard state.pendingText.count < 8 else { onWarning?("文字发送队列已满，请稍后重试。"); return }
-        state.pendingText.append(("user-" + UUID().uuidString, text))
+        let id = "user-" + UUID().uuidString
+        if state.activeTools.contains("desktop") { state.desktopEvent = "reply-" + id }
+        state.pendingText.append((id, text))
         if state.pendingText.count == 1 { submitNextText() }
     }
 
@@ -232,6 +268,7 @@ final class MossClient {
 
     func sendToolResult(callID: String, output: String, continueConversation: Bool = true) {
         guard state.calls[callID] == .received else { return }
+        MossTrace.shared?.local(.submitted, call: callID, value: continueConversation ? 1 : 0)
         state.calls[callID] = .submitted(continueConversation: continueConversation)
         send(["action": "conversation.item.create",
               "item": ["type": "function_call_output", "call_id": callID, "output": output]])
@@ -266,8 +303,69 @@ final class MossClient {
         onToolCancelled?(id)
     }
 
+    /// Separate from a call_ids continuation. The API requires exactly one of
+    /// instructions, speech and call_ids per response.create.
+    func requestDesktopDecision(_ instructions: String) {
+        guard state.directControl, state.phase == .live, state.screen == .streaming,
+              state.activeTools.contains("desktop") else { return }
+        let event = "check-" + UUID().uuidString
+        state.awaitingDecision = true
+        state.desktopEvent = event
+        send(["action":"response.create","event_id":event,
+              "response":["instructions":instructions,"interrupt":false] as JSON])
+    }
+
+    /// Retire the previous instruction, never the whole socket. A short
+    /// utterance can arrive as response.created → transcript.done with no
+    /// partial. Preserve a fresh unclaimed speech run until input.completed
+    /// supplies the authoritative turn → run association.
+    func invalidateDesktopReply(nextVoice: String? = nil, allowEarlyRun: Bool = false) {
+        if let reply = state.desktopReply {
+            let early = nextVoice != nil && reply.eligible && !reply.requested
+                && !reply.called && reply.run != state.voiceRun
+            if early {
+                // While the previous user task is still open this run is
+                // ambiguous. Only a matching input.completed can claim it.
+                state.desktopReply?.eligible = allowEarlyRun && reply.answer.isEmpty
+            } else {
+                state.retiredRuns.insert(reply.run)
+                state.desktopReply = nil
+            }
+        }
+        state.voiceTurn = nextVoice
+        state.voiceFinal = false
+        state.earlyOutcome = nil
+        state.awaitingDecision = false
+        state.voiceRun = nil
+        state.sameRunReady = false
+        state.desktopAction = nil
+        state.desktopEvent = nil
+    }
+
+    private func completeVoiceInput(_ data: JSON) {
+        guard state.directControl, let turn = data["turn"] as? String ?? (data["turn"] as? NSNumber)?.stringValue,
+              state.voiceTurn == "in-" + turn, state.desktopEvent == nil, state.desktopAction == nil else { return }
+        guard state.voiceFinal else {
+            state.earlyOutcome = data
+            return
+        }
+        switch data["outcome"] as? String {
+        case "response":
+            guard let run = data["run_id"] as? String, !run.isEmpty, !state.retiredRuns.contains(run) else { return }
+            state.voiceTurn = nil
+            state.voiceRun = run
+            if let old = state.desktopReply, old.run != run { state.retiredRuns.insert(old.run) }
+            state.desktopReply = DesktopReply(run:run,eligible:true)
+        case "no_response":
+            invalidateDesktopReply()
+            onVoiceSkipped?(!(data["item_id"] as? String ?? "").isEmpty)
+        default: break
+        }
+    }
+
     func interrupt() {
         guard state.phase == .live else { return }
+        invalidateDesktopReply()
         clearTextQueue()
         for id in Array(state.calls.keys) { cancelTool(callID: id) }
         send(["action": "response.cancel"])
@@ -277,9 +375,9 @@ final class MossClient {
     /// A rejected session.update is atomic. Retry only the configuration, never
     /// the desktop task. Older endpoints can still accept a synchronous function.
     private func retryToolSettings() -> Bool {
-        guard state.phase == .configuring, state.requestedNorth,
+        guard state.phase == .configuring, let name = state.requestedTool,
               var tools = state.settings["tools"] as? [JSON],
-              let index = tools.firstIndex(where: { $0["name"] as? String == "north_cua" }) else { return false }
+              let index = tools.firstIndex(where: { $0["name"] as? String == name }) else { return false }
         if tools[index]["execution_mode"] != nil {
             tools[index].removeValue(forKey: "execution_mode")
             tools[index].removeValue(forKey: "read_only")
@@ -287,7 +385,7 @@ final class MossClient {
         } else {
             state.settings = ["reply_language": "zh", "tools": [JSON](),
                               "persona": ["name": "OpenGlide", "prompt": "你是 OpenGlide，桌面协作助手。"],
-                              "instructions": "本会话没有电脑操作工具。可以讲解屏幕和回答问题，不可声称已经执行动作或检索资料。"]
+                              "instructions": "本会话没有电脑操作工具。可以讲解屏幕和回答问题，禁止使用内置联网搜索或云端浏览，不可声称已经执行动作或检索资料。"]
         }
         send(["action": "session.update", "session": state.settings])
         return true
@@ -297,17 +395,19 @@ final class MossClient {
         let registered = data["tools"] as? [String]
         let tools = state.settings["tools"] as? [JSON] ?? []
         let configured = tools.compactMap { $0["name"] as? String }
-        state.activeTools = Set(configured).intersection(registered ?? configured)
+        // Direct control needs a positive registration. Retain the legacy
+        // NorthCUA fallback for endpoints that omit the tool list.
+        let fallback = state.requestedTool == "north_cua" ? configured : []
+        state.activeTools = Set(configured).intersection(registered ?? fallback)
         state.asyncTools = Set(tools.compactMap { tool -> String? in
             guard let mode = tool["execution_mode"] as? String, mode.hasPrefix("async_") else { return nil }
             return tool["name"] as? String
         }).intersection(state.activeTools)
-        let enabled = state.activeTools.contains("north_cua")
-        if registered != nil || (state.requestedNorth && !enabled) {
-            onToolsReady?(enabled)
-        }
-        if state.requestedNorth && !enabled {
-            onWarning?("MOSS 未启用 NorthCUA 工具，本次会话只提供对话和看屏。")
+        guard let requested = state.requestedTool else { return }
+        let enabled = state.activeTools.contains(requested)
+        onToolsReady?(enabled)
+        if !enabled {
+            onWarning?("MOSS 未启用 \(requested) 工具，本次会话只提供对话和看屏。")
         }
     }
 
@@ -317,6 +417,7 @@ final class MossClient {
         case .string(let raw):
             guard let json = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? JSON,
                   let action = json["action"] as? String else { fail("收到无效的 MOSS 事件。"); return }
+            MossTrace.shared?.wire(false, json)
             handle(action, json["data"] as? JSON ?? [:])
         @unknown default: break
         }
@@ -357,7 +458,7 @@ final class MossClient {
             send(["action": "media.mode", "binary_protocol": "tagged-v1"])
             send(["action": "media.configure", "profile": "standard", "playback": "client",
                   "video": ["stream": MossVideoConfig.request.settings, "max_long_side": 960,
-                            "interval_ms": 500, "jpeg_quality": 0.85] as JSON])
+                            "interval_ms": Self.videoSampleMilliseconds, "jpeg_quality": 0.85] as JSON])
         case "media.configured":
             guard state.phase == .negotiating || state.phase == .retryVideo || state.phase == .audioFallback else { return }
             if let error = MossVideoConfig.configurationError(data) {
@@ -426,9 +527,38 @@ final class MossClient {
             let final = !action.hasSuffix(".updated")
             state.inputID = final ? UUID().uuidString : id
             onTranscript?(true, "in-" + id, text, final)
+            if final, state.voiceTurn == "in-" + id {
+                state.voiceFinal = true
+                if let outcome = state.earlyOutcome {
+                    state.earlyOutcome = nil
+                    completeVoiceInput(outcome)
+                }
+            }
+        case "input.completed":
+            completeVoiceInput(data)
         case "response.created":
-            if let run { state.outputID = run }
+            guard let run else { return }
+            if state.activeTools.contains("desktop"), data["kind"] as? String != "backchannel" {
+                let event = (data["client_event_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                let wrongEvent = event != nil && event != state.desktopEvent
+                let wrongVoice = state.desktopEvent == nil && state.voiceRun != nil && state.voiceRun != run
+                if wrongEvent || wrongVoice || state.retiredRuns.contains(run) {
+                    MossTrace.shared?.local(.staleEvent, value: wrongEvent ? 1 : (wrongVoice ? 2 : 3))
+                    // A delayed announcement must not replace the new live run.
+                    if wrongEvent { state.retiredRuns.insert(run) }
+                    if state.desktopReply == nil { state.desktopReply = DesktopReply(run:run,eligible:false) }
+                    return
+                }
+                state.awaitingDecision = false
+                if state.desktopReply?.run != run {
+                    if let old = state.desktopReply { state.retiredRuns.insert(old.run) }
+                    state.sameRunReady = false
+                    state.desktopReply = DesktopReply(run:run,eligible:true,requested:event != nil)
+                }
+            }
+            state.outputID = run
         case "output.transcript.updated", "output.transcript.done", "response.interrupted":
+            if action == "response.interrupted" { finishDesktopReply(run,completed:false) }
             if action == "response.interrupted", let run, let turn, state.playback[run] != nil {
                 stop(run, turn: turn)
             }
@@ -436,6 +566,7 @@ final class MossClient {
             let id = run ?? turn ?? state.outputID
             let final = !action.hasSuffix(".updated")
             state.outputID = final ? UUID().uuidString : id
+            if id == state.desktopReply?.run { state.desktopReply?.answer = String(text.prefix(600)) }
             onTranscript?(false, "out-" + id, text, final)
         case "response.audio.started", "response.audio.context", "response.audio.done":
             guard let run, let turn, !state.stopped.contains(run) else { return }
@@ -450,6 +581,7 @@ final class MossClient {
         case "response.audio.stop":
             if let run, let turn { stop(run, turn: turn) }
         case "response.ended":
+            finishDesktopReply(run,completed:(data["status"] as? String ?? "completed") == "completed")
             if data["status"] as? String == "failed" { onWarning?("模型未能完成本轮回复。") }
         case "response.function_call_arguments.done":
             handleCall(data)
@@ -468,11 +600,30 @@ final class MossClient {
         case "response.done":
             guard let response = data["response"] as? JSON, response["status"] as? String == "completed",
                   let output = response["output"] as? [JSON] else { return }
-            for item in output where item["type"] as? String == "function_call" { handleCall(item, summary: true) }
+            for item in output where item["type"] as? String == "function_call" {
+                handleCall(item,summary:true,responseID:response["id"] as? String,
+                           runID:response["run_id"] as? String ?? run)
+            }
         case "conversation.item.created":
             if let item = data["item"] as? JSON { continueAfterReceipt(item) }
         default: break
         }
+    }
+
+    private func finishDesktopReply(_ run: String?, completed: Bool) {
+        guard let reply = state.desktopReply, reply.run == run, reply.eligible else {
+            MossTrace.shared?.local(.replyIgnored)
+            return
+        }
+        MossTrace.shared?.local(.replyEnded, value: completed ? 1 : 0)
+        state.desktopReply?.eligible = false
+        if state.voiceRun == run { state.voiceRun = nil }
+        // An async effect can close its spoken turn while the tool is still
+        // running. Only consume a spoken answer from *after* its receipt.
+        if !reply.called || (state.sameRunReady && !reply.answer.isEmpty) {
+            onDesktopReplyEnded?(completed,reply.answer)
+        }
+        state.sameRunReady = false
     }
 
     private static func cancellationReason(_ data: JSON) -> String {
@@ -503,10 +654,25 @@ final class MossClient {
         return true
     }
 
-    private func handleCall(_ item: JSON, summary: Bool = false) {
-        guard let id = item["call_id"] as? String, !id.isEmpty,
-              state.calls[id] == nil || state.calls[id] == .awaitingMetadata else { return }
+    private func handleCall(_ item: JSON, summary: Bool = false, responseID: String? = nil, runID: String? = nil) {
+        guard let id = item["call_id"] as? String, !id.isEmpty else {
+            MossTrace.shared?.local(.invalid)
+            return
+        }
+        guard state.calls[id] == nil || state.calls[id] == .awaitingMetadata else {
+            MossTrace.shared?.local(.duplicate, call: id)
+            return
+        }
         let name = item["name"] as? String ?? ""
+        // run_id and response_id have different scopes. Reject explicit stale
+        // owners before an old revision can cancel the current action.
+        if name == "desktop", let owner = item["run_id"] as? String ?? runID,
+           state.retiredRuns.contains(owner) || (state.desktopReply.map { $0.run != owner } ?? false) {
+            state.calls[id] = .received
+            MossTrace.shared?.local(.stale, call: id)
+            sendToolResult(callID:id,output:"此调用来自旧指令，未执行。",continueConversation:false)
+            return
+        }
         if let task = ToolTask(item) {
             guard recordVersion(task, callID: id) else {
                 state.calls[id] = .cancelled("superseded")
@@ -529,9 +695,40 @@ final class MossClient {
               let raw = item["arguments"] as? String,
               let args = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? JSON,
               let onTool else {
-            sendToolResult(callID: id, output: "调用失败，工具不可用或参数无效。")
+            MossTrace.shared?.local(.invalid, call: id)
+            sendToolResult(callID: id, output: "调用失败，工具不可用或参数无效。", continueConversation:false)
             return
         }
+        // One action per observation, not per spoken run. The service may
+        // continue a synchronous call without announcing a new response.
+        if name == "desktop" {
+            if state.directControl, let previous = state.desktopAction, let status = state.calls[previous.call] {
+                switch status {
+                case .received, .submitted(continueConversation:true):
+                    MossTrace.shared?.local(.busy, call: id)
+                    sendToolResult(callID:id,output:"上一操作仍在等待回执，未执行。",continueConversation:false)
+                    return
+                default: break
+                }
+            }
+            let response = item["response_id"] as? String ?? responseID
+            let reused = response.map { !$0.isEmpty && state.desktopResponses.contains($0) } ?? false
+            let current = state.sameRunReady && response == state.desktopAction?.response
+            guard !state.awaitingDecision,
+                  state.desktopReply?.eligible != false,
+                  state.desktopReply?.called != true || state.sameRunReady,
+                  !reused || current else {
+                MossTrace.shared?.local(.rejected, call: id, value: state.awaitingDecision ? 1 :
+                    (state.desktopReply?.eligible == false ? 2 : (state.desktopReply?.called == true && !state.sameRunReady ? 3 : 4)))
+                sendToolResult(callID:id, output:"旧回复或未收到操作回执，未执行。", continueConversation:false)
+                return
+            }
+            if let response, !response.isEmpty { state.desktopResponses.insert(response) }
+            state.sameRunReady = false
+            state.desktopAction = (id,response)
+            state.desktopReply?.called = true
+        }
+        MossTrace.shared?.local(.accepted, call: id)
         onTool(id, name, args)
     }
 
@@ -543,16 +740,34 @@ final class MossClient {
                   case let .submitted(continueConversation)? = state.calls[id] else { return }
             state.calls[id] = .confirmed
             guard continueConversation else { return }
-            send(["action": "response.create", "response": ["call_ids": [id]]])
+            if state.directControl {
+                // A late receipt (including an old error result) must not
+                // overwrite the current command's client_event_id.
+                guard state.desktopAction?.call == id else { return }
+                state.sameRunReady = true
+                state.desktopReply?.answer = ""
+            }
+            MossTrace.shared?.local(.received, call: id)
+            onToolContinued?(id)
+            var request: JSON = ["action": "response.create", "response": ["call_ids": [id]]]
+            if state.activeTools.contains("desktop") {
+                let event = "step-" + UUID().uuidString
+                state.desktopEvent = event
+                request["event_id"] = event
+            }
+            send(request)
         case "message":
             guard let id = item["id"] as? String, state.pendingText.first?.id == id else { return }
             state.pendingText.removeFirst()
             textTimeout?.cancel()
             textTimeout = nil
             // User content belongs only in role=user, never in privileged instructions.
-            let instruction = state.activeTools.contains("north_cua")
-                ? "请按会话规则处理用户刚刚发来的文字消息。查找最新信息、打开网页或操作应用时，整合前几轮已明确的条件，立即调用 north_cua 并传入完整目标。闲聊直接回答。"
-                : "请按会话规则处理用户刚刚发来的文字消息。"
+            var instruction = "请按会话规则处理用户刚刚发来的文字消息。"
+            if state.activeTools.contains("north_cua") {
+                instruction += "查询或操作时整合已有上下文，立即调用 north_cua 并传入完整目标。禁止内置联网搜索或云端代办。闲聊直接回答。"
+            } else if state.directControl && state.activeTools.contains("desktop") {
+                instruction += MossDirect.localOnly + "查询先用 open_url 打开本机网页，逐步调用 desktop 直到目标完成或遇阻。闲聊直接回答。"
+            }
             let response: JSON = ["instructions": instruction, "interrupt": true]
             send(["action": "response.create", "event_id": "reply-" + id, "response": response])
             submitNextText()

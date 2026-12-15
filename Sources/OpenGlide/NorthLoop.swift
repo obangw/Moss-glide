@@ -5,18 +5,10 @@ import Foundation
 @MainActor
 final class NorthProgress {
     fileprivate var history = [String]()
-    fileprivate var attempts = [(screen: ScreenFingerprint, action: DesktopAction)]()
+    fileprivate var attempts = DesktopAttempts()
     fileprivate var facts = [String]()
     fileprivate var draft: String?
     fileprivate var decisions = 0
-
-    fileprivate func wouldReplay(_ action: DesktopAction, on screen: ScreenFingerprint) -> Bool {
-        // Even on a changed screen, consecutive typing or opening the same URL
-        // would duplicate text or tabs. Waits don't count as intervening actions.
-        if action.reviewText != nil || action.opensApplication,
-           let previous = attempts.last, previous.action.sameOperation(as:action) { return true }
-        return attempts.contains { $0.action.sameOperation(as:action) && $0.screen.resembles(screen) }
-    }
 
     fileprivate func remember(_ detail: String) {
         guard let separator = detail.range(of:" · 页面资料 ") else { return }
@@ -40,7 +32,7 @@ final class NorthProgress {
     func partial(_ reason: String) -> String {
         var text = "本次执行已停止。\(reason)"
         if let draft { text += "\n待核对的答复草稿\n" + draft.prefix(1200) }
-        if let last = attempts.last { text += "\n最后尝试的操作是「\(last.action.summary)」。" }
+        if let last = attempts.lastAction { text += "\n最后尝试的操作是「\(last.summary)」。" }
         if !facts.isEmpty { text += "\n已收集的页面资料（需核对）\n" + facts.joined(separator:"\n").prefix(1800) }
         return text
     }
@@ -115,7 +107,7 @@ struct NorthLoop {
                 guard waits <= 3 else { return progress.partial("多次等待后页面仍无变化，请检查页面是否可用。") }
                 progress.history.append("\(step). " + (unchanged ? "等待后画面仍相同，请尝试其他可行路径。" : "等待后画面有变化，请继续核对。"))
             case let .action(action, detail):
-                if progress.wouldReplay(action, on:screen) {
+                if progress.attempts.wouldReplay(action, on:screen) {
                     repairs += 1
                     guard repairs <= 2 else {
                         throw NorthError("已拦截重复的「\(action.summary)」，没有找到可继续的新操作。")
@@ -132,7 +124,7 @@ struct NorthLoop {
                 progress.remember(detail)
                 // Reserve before awaiting the driver. A revision during input
                 // cannot replay a side effect whose outcome is still unknown.
-                progress.attempts.append((before, action))
+                progress.attempts.record(action, on:before)
                 progress.history.append("\(step). \(detail) · 已请求操作，结果待核对。")
                 let actual = try await perform(action)
                 try check()

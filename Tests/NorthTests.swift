@@ -76,6 +76,8 @@ private func reply(_ name: String, _ args: Object, count: Int = 1) throws -> Dat
 /// Use the actual protocol and loop, with a fake transport and no local input or capture.
 @MainActor func testAutomatic() async throws {
     let s = Session()
+    s.loadNorthKey = { "" }
+    s.route = .north
     let socket = MockMossSocket()
     let client = MossClient { _ in socket }
     defer { s.stop(); client.close() }
@@ -104,7 +106,7 @@ private func reply(_ name: String, _ args: Object, count: Int = 1) throws -> Dat
     socket.emit("session_attached")
     socket.emit("session.updated",["tools":["north_cua"]])
     socket.emit("media.configured", ["video":["stream":["codec":"h264"]]])
-    precondition(s.northAvailable)
+    precondition(s.desktopAvailable)
     s.draft = "尚未发送的手动输入"
     socket.emit("input.transcript.updated",["turn":"voice-1","text":"我的语音"])
     socket.emit("input.transcript.done",["turn":"voice-1","text":"我的语音不能上屏"])
@@ -189,6 +191,8 @@ private func reply(_ name: String, _ args: Object, count: Int = 1) throws -> Dat
 /// No real media, network, or desktop events.
 @MainActor func testTaskRevision() async throws {
     let s = Session()
+    s.loadNorthKey = { "" }
+    s.route = .north
     let socket = MockMossSocket()
     let client = MossClient { _ in socket }
     defer { s.stop() }
