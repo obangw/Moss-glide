@@ -79,6 +79,7 @@ final class MossDirect {
 
     // Keep only task flags. Never put a transcript or web content in privileged instructions.
     private let lookup: Bool
+    let expectsAction: Bool
     private var scrollPending: Bool
     private var hasLocalAction = false
     private var unfinished = false
@@ -92,6 +93,8 @@ final class MossDirect {
         let affirmative = !negative.contains(where:text.contains)
         lookup = affirmative && queries.contains(where:text.contains)
         scrollPending = affirmative && ["往下滚","向下滚","滚动一屏","下滚一屏","往下滑","scroll down"].contains(where:text.contains)
+        let commands = ["打开","帮我点","点击","滚动","翻页","下一页","切换到","向上滚","往上滚","输入文字","标出","圈出","open ","click ","scroll "]
+        expectsAction = lookup || scrollPending || (affirmative && commands.contains(where:text.contains))
         self.now = now
         deadline = now() + 110
     }
@@ -110,6 +113,14 @@ final class MossDirect {
 
     func received(_ id: String) {
         if pendingCall == id { pendingCall = nil }
+    }
+
+    /// Only retry for an explicit command confirmed in conversation history.
+    /// Keep the transcript out of instructions, and share the same retry budget.
+    func skippedVoicePrompt() -> String? {
+        guard expectsAction, steps == 0, recoveries == 0, remaining > 0 else { return nil }
+        recoveries += 1
+        return Self.localOnly + "只处理用户刚刚新增的那条语音指令。上一条任务已结束，不要重做。若新指令不明确，请先询问，不要操作。"
     }
 
     /// A spoken progress update is not necessarily a final answer. Only ask for

@@ -62,10 +62,11 @@ private final class DirectFixture {
         session.sendActionFrame(id, data, ScreenFingerprint(Data([255,216,screenID])))
     }
 
-    func call(_ id: String, _ args: JSON, response: String? = nil, task: String? = nil, revision: Int = 1) {
+    func call(_ id: String, _ args: JSON, response: String? = nil, task: String? = nil, revision: Int = 1, run: String? = nil) {
         let raw = String(decoding:try! JSONSerialization.data(withJSONObject:args),as:UTF8.self)
         var item: JSON = ["name":"desktop","arguments":raw,"type":"function_call","call_id":id,
                           "response_id":response ?? id]
+        if let run { item["run_id"] = run }
         if !session.automatic {
             item["task_id"] = task ?? "task-"+id
             item["revision"] = revision
@@ -312,6 +313,7 @@ private final class DirectFixture {
         precondition(!f.session.status.contains("moss-synthetic"))
     }
 
+    try await testNextCommand(open:open,scroll:scroll)
     try await testDirectContinuity(open:open,scroll:scroll)
 
     // A stale, unchanged image must block repeat clicks without stopping a different operation.
@@ -474,4 +476,140 @@ private final class DirectFixture {
         precondition(f.actions.isEmpty && !f.session.busy && f.session.currentActivity.isEmpty)
     }
     print("PASS direct lookup policy, same-run continuation, bounded retries, finish, stop and response timeout")
+}
+
+/// Reuse the production Session and one socket across complete user tasks.
+@MainActor private func testNextCommand(open: JSON, scroll: JSON) async throws {
+    let f = DirectFixture()
+    defer { f.session.stop() }
+    f.firstFrame()
+    func complete(_ call: String, _ index: Int) async throws {
+        try await f.waitUntil { f.frames.count == index + 1 }
+        f.screenID += 1
+        f.actionFrame(f.frames[index],Data([UInt8(index+1)]))
+        f.socket.sentCallbacks.removeFirst()()
+        try await f.waitUntil { !f.session.busy }
+        precondition(f.outputs.last?["call_id"] as? String == call)
+        f.acknowledge()
+        f.startReply("spoken-" + call,fromRequest:true)
+        f.endReply("spoken-" + call,"已完成。")
+        precondition(f.session.currentActivity.isEmpty)
+    }
+    f.input(1)
+    f.startReply("first")
+    f.call("open", open)
+    try await complete("open",0)
+
+    // A short utterance can arrive without a partial transcript. A new
+    // response.created can already be in flight by the time it is final.
+    f.startReply("second")
+    f.socket.emit("input.transcript.done",["turn":"2","text":"往下滚一屏"])
+    f.socket.emit("input.completed",["turn":"2","outcome":"response","run_id":"second"])
+    f.call("scroll",scroll)
+    guard f.session.busy else { throw ScreenFailure("Second command rejected after a completed first request") }
+    try await complete("scroll",1)
+    precondition(f.actions == ["open_url","scroll"] && f.replies == 2)
+    // The third command is typed. A late announcement, stale tool and
+    // transcript from the first turn must not replace it or claim its slot.
+    f.session.send("打开另一个网页")
+    let typed = f.socket.events.last!["item"] as! JSON
+    f.socket.emit("conversation.item.created",["item":typed])
+    f.startReply("third",fromRequest:true)
+    f.socket.emit("response.created",["run_id":"first","client_event_id":"expired"])
+    f.call("stale-voice",scroll,response:"orphan",run:"first")
+    f.endReply("first","旧答复")
+    precondition(!f.session.busy)
+    f.call("third-action",open,response:"third-response",run:"third")
+    try await complete("third-action",2)
+    precondition(f.actions == ["open_url","scroll","open_url"])
+    print("PASS three complete voice/text tasks over a single MOSS socket")
+
+    let mark: JSON = ["action":"point","x":200,"y":100]
+    do {
+        let g = DirectFixture()
+        defer { g.session.stop() }
+        g.firstFrame()
+        g.input(1)
+        g.startReply("previous")
+        g.call("mark-1",mark)
+        try await g.waitUntil { !g.session.busy }
+        g.acknowledge()
+        // The previous action completed but its spoken follow-up has not.
+        let old = g.socket.events.last!["event_id"]!
+        g.startReply("early")
+        g.socket.emit("output.transcript.updated",["run_id":"early","text":"好的"])
+        g.input(2)
+        g.socket.emit("input.completed",["turn":"2","outcome":"response","run_id":"early"])
+        g.socket.emit("response.created",["run_id":"late","client_event_id":old])
+        g.call("mark-2",mark,run:"early")
+        try await g.waitUntil { !g.session.busy }
+        g.acknowledge()
+        precondition(g.replies == 2 && g.outputs.last?["call_id"] as? String == "mark-2")
+    }
+    do {
+        let g = DirectFixture()
+        defer { g.session.stop() }
+        g.firstFrame()
+        g.input(1)
+        g.startReply("invalid")
+        g.call("invalid-args",["action":"bogus"])
+        try await g.waitUntil { !g.session.busy }
+        let lateResult = g.outputs.last!
+        g.session.send("打开网页")
+        let message = g.socket.events.last!["item"] as! JSON
+        g.socket.emit("conversation.item.created",["item":message])
+        let current = g.socket.events.last!["event_id"]!
+        g.socket.emit("conversation.item.created",["item":lateResult])
+        precondition(g.replies == 1)
+        g.socket.emit("response.created",["run_id":"new","client_event_id":current])
+        g.call("good",mark,run:"new")
+        try await g.waitUntil { !g.session.busy }
+        g.acknowledge()
+        precondition(g.replies == 2)
+    }
+    for early in [false,true] {
+        let g = DirectFixture()
+        defer { g.session.stop() }
+        g.firstFrame()
+        g.input(1)
+        g.startReply("intro")
+        g.endReply("intro","好的")
+        let outcome: JSON = ["turn":"2","outcome":"no_response","item_id":"saved"]
+        g.socket.emit("input.transcript.updated",["turn":"2","text":"打开"])
+        if early { g.socket.emit("input.completed",outcome) }
+        precondition(g.replies == 0)
+        g.socket.emit("input.transcript.done",["turn":"2","text":"打开网页"])
+        for _ in 0..<2 { g.socket.emit("input.completed",outcome) }
+        precondition(g.replies == 1)
+        let decision = g.socket.events.last!["response"] as! JSON
+        precondition(decision["call_ids"] == nil && decision["interrupt"] as? Bool == false)
+        g.startReply("retried",fromRequest:true)
+        g.call("confirmed",mark,run:"retried")
+        try await g.waitUntil { !g.session.busy }
+        g.acknowledge()
+        precondition(g.replies == 2)
+    }
+    do {
+        let g = DirectFixture()
+        defer { g.session.stop() }
+        g.firstFrame()
+        g.socket.emit("input.transcript.done",["turn":"1","text":"打开网页"])
+        g.socket.emit("input.completed",["turn":"1","outcome":"no_response"])
+        g.call("not-recorded",open)
+        precondition(g.replies == 0 && !g.session.busy)
+        g.socket.emit("input.transcript.done",["turn":"2","text":"你好"])
+        g.socket.emit("input.completed",["turn":"2","outcome":"no_response","item_id":"chat"])
+        precondition(g.replies == 0)
+        g.session.receiptTimeout = 0.1
+        g.socket.emit("input.transcript.done",["turn":"3","text":"打开网页"])
+        precondition(g.session.currentActivity == "等待本轮响应")
+        try await g.waitUntil { g.session.currentActivity.isEmpty }
+        g.call("after-timeout",open)
+        precondition(!g.session.busy && g.actions.isEmpty && g.replies == 0)
+        g.socket.emit("input.transcript.done",["turn":"4","text":"打开网页"])
+        g.session.interrupt()
+        g.socket.emit("input.completed",["turn":"4","outcome":"no_response","item_id":"cancelled"])
+        precondition(g.replies == 0)
+    }
+    print("PASS early voice replies, stale receipts, no_response, first-response timeout and interruption")
 }

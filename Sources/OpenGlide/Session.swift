@@ -126,9 +126,9 @@ final class Session: ObservableObject {
         if voiceTurns.insert(id).inserted {
             if route == .moss && control && screen {
                 // A partial transcript can interrupt a task, but can't authorize one.
-                cancelDirect()
-                hasUserInput = false
                 pendingVoiceTurn = paused ? nil : id
+                cancelDirect(nextVoice:pendingVoiceTurn)
+                hasUserInput = false
             } else {
                 beginInput()
             }
@@ -296,6 +296,22 @@ final class Session: ObservableObject {
         client.onToolsReady = { [weak self] enabled in
             guard let self, self.generation == epoch else { return }
             self.desktopAvailable = enabled
+        }
+        client.onVoiceSkipped = { [weak self] inHistory in
+            guard let self, self.generation == epoch, let turn = self.direct, turn.steps == 0,
+                  self.mode == .live, self.hasUserInput, !self.paused, self.control else { return }
+            // Never prompt for a previous instruction if this utterance was
+            // not committed to conversation history.
+            if inHistory, self.desktopAvailable, self.sharing, self.screenPhase == .sent,
+               let prompt = turn.skippedVoicePrompt() {
+                self.log("本轮语音已记录但没有触发回复，已单独请求处理这条新指令。", .system)
+                self.awaitDecision(turn)
+                self.socket?.requestDesktopDecision(prompt)
+            } else {
+                self.watchdog?.cancel()
+                self.direct = nil
+                if turn.expectsAction { self.log("本轮语音没有关联到可执行的回复，请重新发出指令。", .system) }
+            }
         }
         client.onDesktopReplyEnded = { [weak self] completed, answer in
             guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return }
@@ -682,7 +698,7 @@ final class Session: ObservableObject {
     }
 
     private func awaitDecision(_ turn: MossDirect) {
-        activity(turn.steps == 0 ? "等待本机查询" : "第\(turn.steps)步 · 等续答")
+        activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · 等续答")
         watchdog?.cancel()
         let limit = min(receiptTimeout,turn.remaining)
         watchdog = Task { [weak self,weak turn] in
@@ -690,13 +706,14 @@ final class Session: ObservableObject {
             guard !Task.isCancelled, let self, let turn, self.direct === turn,
                   turn.pendingCall == nil else { return }
             self.cancelDirect()
-            self.log("未收到 MOSS 下一步动作或最终答复，已停止本机任务。", .system)
+            self.log(turn.steps == 0 ? "未收到 MOSS 本轮动作或答复，请重新发出指令。" :
+                "未收到 MOSS 下一步动作或最终答复，已停止本机任务。", .system)
         }
     }
 
-    private func cancelDirect() {
+    private func cancelDirect(nextVoice: String? = nil) {
         if direct != nil { watchdog?.cancel() }
-        socket?.invalidateDesktopReply()
+        socket?.invalidateDesktopReply(nextVoice:nextVoice,allowEarlyRun:direct == nil)
         if let call = direct?.pendingCall { socket?.cancelTool(callID:call) }
         direct = nil
     }
@@ -710,7 +727,11 @@ final class Session: ObservableObject {
             // The first voice fragment already retired the previous turn.
             // Its response.created may be in flight when the final text arrives.
             if !voice { cancelDirect() }
-            direct = MossDirect(request:content)
+            let turn = MossDirect(request:content)
+            direct = turn
+            if turn.expectsAction && desktopAvailable && sharing && screenPhase == .sent {
+                awaitDecision(turn)
+            }
         }
     }
 

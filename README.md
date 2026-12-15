@@ -4,7 +4,7 @@
 
 Moss Glide is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**The OpenGlide 0.4.1 preview defaults to MOSS 直控 (MOSS direct control).** One MOSS API key covers conversation and desktop control. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) uses the live video of your main display to choose one action at a time. You can also select **NorthCUA 级联 (NorthCUA cascade)** to have NorthCUA-Pro plan the steps. The Swift client checks and executes actions on your Mac in both modes.
+**The OpenGlide 0.4.2 preview defaults to MOSS 直控 (MOSS direct control).** One MOSS API key covers conversation and desktop control. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) uses the live video of your main display to choose one action at a time. You can also select **NorthCUA 级联 (NorthCUA cascade)** to have NorthCUA-Pro plan the steps. The Swift client checks and executes actions on your Mac in both modes.
 
 ![Moss Glide desktop assistant](Resources/Summit.png)
 
@@ -137,6 +137,8 @@ MOSS handles the conversation in both modes. For a desktop task, OpenGlide valid
 
 OpenGlide prompts MOSS to use the local `desktop` tool for desktop actions and web lookups. Even if you give no URL, MOSS should search in your Mac’s browser. We haven’t verified a public API setting that disables MOSS’s hosted search.
 
+With desktop control and live video available, the bar shows **等待本轮响应 (Waiting for a reply)** when OpenGlide recognizes a new desktop request. If OpenGlide recognizes an explicit voice command, it makes one follow-up request for a reply only when MOSS has added the input to the conversation and reported `no_response` in `input.completed`.
+
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
 2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It allows about 600 ms for video sampling before returning the tool result. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
 3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
@@ -148,6 +150,11 @@ To check [issue #3](https://github.com/obangw/moss-glide/issues/3) manually, wai
 > 查一下 arXiv 最新论文，读出前两篇标题，往下滚一屏，再读出新出现的标题。
 >
 > Look up the latest papers on arXiv, read the first two titles, scroll down one screen, then read the newly visible titles.
+
+To test two separate instructions, keep the same session open throughout.
+
+1. Say or type `打开 arXiv 的计算与语言最新论文列表。` (Open the latest Computation and Language papers on arXiv.) Wait for MOSS to finish answering.
+2. Send `向下滚一屏，读出一个新标题。` (Scroll down one screen and read one new title.) Check that the same page scrolls and the title was previously out of view.
 
 ### NorthCUA 级联 · Cascade
 

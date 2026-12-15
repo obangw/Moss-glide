@@ -4,7 +4,7 @@
 
 Moss Glide 是一款可以说话或打字操作的 macOS 桌面助手。你可以让它打开网页、滚动浏览、汇总看到的内容。主屏字幕只显示助手的回复。
 
-**OpenGlide 0.4.1 预览版默认使用「MOSS 直控」**。只需一把 MOSS API 密钥，[MOSS-Live 1.1](https://platform.moss.cn/docs/models/moss-live-1.1) 就能与你对话，根据主屏实时视频逐步选择桌面动作。也可选择「NorthCUA 级联」，由 NorthCUA-Pro 规划下一步。两种模式都由 Mac 上的 Swift 客户端校验并执行动作。
+**OpenGlide 0.4.2 预览版默认使用「MOSS 直控」**。只需一把 MOSS API 密钥，[MOSS-Live 1.1](https://platform.moss.cn/docs/models/moss-live-1.1) 就能与你对话，根据主屏实时视频逐步选择桌面动作。也可选择「NorthCUA 级联」，由 NorthCUA-Pro 规划下一步。两种模式都由 Mac 上的 Swift 客户端校验并执行动作。
 
 ![OpenGlide](Resources/Summit.png)
 
@@ -67,6 +67,8 @@ Moss Glide 是一款可以说话或打字操作的 macOS 桌面助手。你可�
 
 提示词要求 MOSS 通过本机的 `desktop` 工具执行桌面操作和网页查询。即使你只说「查一下」，没有给出网址，MOSS 也应使用 Mac 上的浏览器检索。目前尚未确认 MOSS 是否提供可强制关闭云端搜索的公开 API 开关。
 
+桌面控制和实时视频都可用时，客户端识别到新的桌面操作请求后，底栏会显示 **「等待本轮响应」**。对于识别出的明确语音指令，只有当 MOSS 已将这条输入记入会话，且 `input.completed` 返回 `no_response` 时，客户端才会额外请求一次回复。
+
 1. MOSS 根据共享画面通过 `desktop` 工具请求一个动作。若实时视频不可用或工具未注册，OpenGlide 会拒绝桌面动作，你仍可说话或打字。
 2. 执行后，客户端短暂等待画面稳定，从连续采集流中取最新可用帧，强制编码为 H.264 关键帧，并用同一帧判断画面是否变化。等该帧写入 WebSocket 后，客户端再留出约 600 毫秒供视频采样，随后回传工具结果。写入成功只能确认本机已发送，客户端无法确认 MOSS 解码或采用了哪一帧。
 3. 收到与本次工具调用的 `call_id` 匹配的回执后，客户端请求 MOSS 继续同一任务。MOSS 可以用可选字段 `remaining` 记录未完成的步骤，用 `finish` 汇报结果。
@@ -76,6 +78,11 @@ Moss Glide 是一款可以说话或打字操作的 macOS 桌面助手。你可�
 手动复测 [Issue #3](https://github.com/obangw/moss-glide/issues/3) 时，等底栏显示「共享 · 直控」后，只发送一次下面的指令。观察 MOSS 是否在本机浏览器打开 arXiv，无需追加指令就继续滚动。对照页面核实答复中滚动前后的标题。
 
 > 查一下 arXiv 最新论文，读出前两篇标题，往下滚一屏，再读出新出现的标题。
+
+再测试连续两轮指令，全程保持同一会话连接。
+
+1. 说出或输入「打开 arXiv 的计算与语言最新论文列表。」等 MOSS 回答完毕。
+2. 接着说或输入「向下滚一屏，读出一个新标题。」检查原页面是否向下滚动，读出的标题是否在滚动后才出现。
 
 ### NorthCUA 级联
 
