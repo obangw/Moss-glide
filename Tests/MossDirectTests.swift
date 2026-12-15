@@ -213,6 +213,42 @@ private final class DirectFixture {
         precondition(!f.session.busy && f.actions == ["open_url"] && f.session.review == nil)
     }
 
+    // Automatic clicks and approved double clicks use the same real action path.
+    // Neither should paint a click label, even if a previous point is still visible.
+    for (op, automatic) in [("click", true), ("double_click", false)] {
+        let f = DirectFixture(automatic: automatic)
+        defer { f.session.stop() }
+        let target = CGPoint(x: 300, y: 350)
+        var events = [String]()
+        f.session.avoidTarget = { p,end in
+            precondition(p == target && end == nil)
+            events.append("avoid")
+        }
+        f.session.onMark = { _,_,_ in events.append("mark") }
+        f.session.onClearMark = { events.append("clear") }
+        f.session.performDesktop = { action in
+            precondition(action.target == target)
+            events.append(action.actionName)
+            return "OK"
+        }
+        f.firstFrame()
+        f.input(1)
+        f.call("click-test", ["action": op, "x": 300, "y": 350])
+        if !automatic {
+            try await f.waitUntil { f.session.review != nil }
+            precondition(events.isEmpty)
+            f.session.approve(f.session.review!.id)
+        }
+        try await f.waitUntil { f.frames.count == 1 }
+        precondition(events == ["avoid", "clear", op])
+        f.screenID = 2
+        f.actionFrame(f.frames[0], Data([8]))
+        f.socket.sentCallbacks.removeFirst()()
+        try await f.waitUntil { !f.session.busy }
+        precondition(f.outputs.count == 1 && events == ["avoid", "clear", op])
+    }
+    print("PASS direct click and approved double click without markers")
+
     do {
         let f = DirectFixture(registered:false)
         defer { f.session.stop() }

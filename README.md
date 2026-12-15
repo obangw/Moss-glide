@@ -120,7 +120,7 @@ Open **System Settings → Privacy & Security**. Grant permissions to the copy o
 
 Once connected, the app collapses into a bar at the bottom of the main display. Drag its left side to move it. The bar shows sharing status and the current step, including **看屏** (observe), **执行** (act), **复查** (verify), and **换方法** (try a different approach).
 
-The transparent overlay lets clicks pass through and leaves keyboard focus with your app. It displays assistant captions, target rings, and drag markers. Captions fade automatically. Links in captions appear as plain text.
+The transparent overlay lets clicks pass through and leaves keyboard focus with your app. Single and double clicks run without a ring or coordinate label. You can still ask the assistant to point to a target. Captions and drag markers remain visible. Captions fade automatically. Links in captions appear as plain text.
 
 | Control | Effect |
 | --- | --- |

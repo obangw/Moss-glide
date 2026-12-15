@@ -57,6 +57,7 @@ final class GlideApp: NSObject, NSApplicationDelegate {
             self?.overlay.update(answer:answer,paused:paused)
         }
         s.onMark = { [weak self] p, to, label in self?.overlay.mark(p, to:to, label:label) }
+        s.onClearMark = { [weak self] in self?.overlay.clearMarker() }
         s.avoidTarget = { [weak self] p, end in self?.avoid(p,end) }
         s.releaseFocus = { [weak self] in
             guard let panel = self?.panel else { return }
@@ -110,7 +111,8 @@ final class GlideApp: NSObject, NSApplicationDelegate {
         let frame = screen.frame
         let safe = screen.visibleFrame
         func project(_ p: CGPoint) -> CGPoint {
-            CGPoint(x:frame.minX + frame.width*p.x/1000, y:frame.maxY - frame.height*p.y/1000)
+            let local = DesktopAction.position(p, in: CGRect(origin: .zero, size: frame.size))
+            return CGPoint(x: frame.minX + local.x, y: frame.maxY - local.y)
         }
         let a = project(start), b = project(end ?? start)
         let target = CGRect(x:min(a.x,b.x)-12, y:min(a.y,b.y)-12,

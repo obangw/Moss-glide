@@ -58,22 +58,24 @@ final class DesktopOverlay {
 
     func hide() {
         expireCaption?.cancel()
-        expireMarker?.cancel()
+        clearMarker()
         panel?.orderOut(nil)
         panel?.contentView = nil
         panel = nil
         paused = false
         latestAnswer = ""
         state.caption = nil
-        state.marker = nil
+    }
+
+    func clearMarker() {
+        expireMarker?.cancel()
+        expireMarker = nil
+        if state.marker != nil { state.marker = nil }
     }
 
     func update(answer: String, paused: Bool) {
         self.paused = paused
-        if paused, state.marker != nil {
-            expireMarker?.cancel()
-            state.marker = nil
-        }
+        if paused { clearMarker() }
         guard answer != latestAnswer else { return }
         latestAnswer = answer
         expireCaption?.cancel()
@@ -142,14 +144,6 @@ private struct OverlayMark: Identifiable {
     let start: CGPoint
     let end: CGPoint?
     let label: String
-
-    /// Model coordinates cover the entire display, including menu bar and Dock.
-    static func project(_ point: CGPoint, _ size: CGSize) -> CGPoint {
-        func axis(_ v: CGFloat, _ length: CGFloat) -> CGFloat {
-            max(0, length - 1) * min(1000, max(0, v)) / 1000
-        }
-        return CGPoint(x: axis(point.x, size.width), y: axis(point.y, size.height))
-    }
 }
 
 private struct OverlayCanvas: View {
@@ -164,9 +158,10 @@ private struct OverlayCanvas: View {
             let bottom = safe.maxY - reserve
             let rows = max(2, min(8, Int((safe.height - reserve - 148) / 32)))
             let marker = state.marker
+            let bounds = CGRect(origin: .zero, size: proxy.size)
             let pointer = marker.map { mark in
-                OverlayPointer(start: OverlayMark.project(mark.start, proxy.size),
-                               end: mark.end.map { OverlayMark.project($0, proxy.size) },
+                OverlayPointer(start: DesktopAction.position(mark.start, in: bounds),
+                               end: mark.end.map { DesktopAction.position($0, in: bounds) },
                                safe: safe, label: mark.label)
             }
             let height = CGFloat(rows) * 30 + 28
