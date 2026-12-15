@@ -1,139 +1,219 @@
-# OpenGlide 0.3.0
+# Moss Glide
 
-OpenGlide 是一款用 Swift 编写的 macOS 桌面助手。你可以直接说话或打字，[MOSS-Live 1.1](https://platform.moss.cn/docs/models/moss-live-1.1) 负责对话，需要查资料或操作电脑时，再由它指挥 NorthCUA-Pro。主屏字幕只显示助手的回复。
+**English** · [简体中文](README.zh-CN.md)
 
-![OpenGlide](Resources/Summit.png)
+Moss Glide is a voice-controlled desktop assistant for macOS. Ask it to find three new research papers and it can open a browser, scroll through the results, and summarize what it finds. Replies appear over your desktop while you keep working in the app underneath.
 
-**急停可按 Control + Option + 句号（⌃⌥.），也可点底栏的红色「结束」。** 桌面控制默认自动执行。开始前请隐藏敏感窗口和通知，并留意屏幕变化。
+[**MOSS-Live 1.1**](https://platform.moss.cn/en/docs/models/moss-live-1.1) handles the conversation. **NorthCUA-Pro** looks at the main display and chooses one action at a time. The Swift client checks each action, executes it on your Mac, and captures the result before the next step.
 
-## 第一次使用
+![Moss Glide desktop assistant](Resources/Summit.png)
 
-1. 在 macOS 14 或更高版本打开 `OpenGlide.app`。想先熟悉界面，可点「离线练习」，尝试「勾选第一项」「标出第二项」「添加水壶」「撤销」。练习只操作示例清单，无需密钥、网络或系统授权。
-2. 从 [MOSS 控制台](https://platform.moss.cn/app/api-keys/) 获取密钥，填入首页的「MOSS API Key」。可点「检测连接」检查模型列表和实时握手。密钥只保留在当前进程内，结束会话后仍可复用，清空输入框或退出应用即可移除。
-3. 如需桌面操作，点右上角齿轮，在「连接与桌面控制」中把 **NorthGate** 的密钥填入「NorthCUA API Key」。点「测试定位」会向 NorthCUA-Pro 发送一张本地生成的红蓝圆点图，请模型标出红色圆心。这次测试会联网，可能计费，不读取真实桌面，也不移动鼠标。
-4. 如需下次启动时复用 NorthGate 密钥，点「存入钥匙串」。应用使用当前用户的登录钥匙串，条目名为 `OpenGlide · NorthCUA-Pro`，该条目不参与跨设备同步。点「移除密钥」可删除该条目并清空输入框。仅填写而未保存的新密钥会在退出应用后从内存中清除。移除本机凭证不会撤销服务端密钥。
-5. 返回首页，按需选择「麦克风」「共享主屏幕」「桌面控制」，点「开始会话」。三个开关默认开启。按 macOS 提示允许麦克风和屏幕录制访问。启用共享后，OpenGlide 自动采集主显示器。鼠标与键盘操作需要辅助功能权限，可从齿轮设置中点「申请辅助功能权限」。
+[Quick start](#quick-start) · [Permissions](#permissions) · [Controls](#controls) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
 
-只想对话时，关闭「共享主屏幕」会一同关闭「桌面控制」。只想问屏幕内容或圈出位置时，保留共享并关闭「桌面控制」。这两种用法只需要 MOSS 密钥。开始前关闭麦克风可用文字输入，仍能听到回答。
+> [!IMPORTANT]
+> The app is called **OpenGlide 0.3.0** in Finder and System Settings. The interface is in Chinese, and the client requests Chinese replies from MOSS. This guide pairs the on-screen labels with English explanations.
+>
+> **To end a session immediately, press Control + Option + Period (`⌃⌥.`) or click the red 结束 (End) button.** Automatic desktop control is on by default. Hide sensitive windows and notifications before sharing your screen.
 
-应用也会在启动时读取进程环境变量 `MOSS_API_KEY` 和 `NORTHCUA_API_KEY`。后者优先于钥匙串。清空界面或移除钥匙串条目不会修改外部环境变量。要使用已配置的终端环境，请在构建后从该终端运行 `.build/OpenGlide.app/Contents/MacOS/OpenGlide`。请勿把密钥写进源码、命令行参数或问题报告。
+## Quick start
 
-## 测试与授权主屏共享
+### Build and launch
 
-在首页点右上角齿轮，再点 **「测试主屏截图」**。界面会显示测试进度。测试会短暂采集真实主屏，在本机解码 JPEG 并检查能否生成 H.264 关键帧。成功后，界面会短暂显示截图缩略图，并列出截图尺寸和编码状态。测试无需 API 密钥，不上传或保存截图，完成后自动停止采集。编码成功只说明本机可以生成视频，云端视频连接还需在会话中检查。
-
-看到 **「等待录屏授权」** 时，请按 macOS 提示允许 OpenGlide 录制屏幕。若没有弹出提示或访问仍受阻，点「打开录屏设置」，在「系统设置 → 隐私与安全性 → 屏幕与系统录音」（部分版本称「屏幕录制」）中允许当前的 OpenGlide。可点「在访达中显示」定位正在运行的 `OpenGlide.app`。按系统提示退出并重新打开应用，再点「测试主屏截图」验证。
-
-如果更新或重新签名后，系统开关已打开却仍提示缺少权限，可以刷新旧授权。**只处理 OpenGlide 这一项。**
-
-1. 退出 OpenGlide，把要长期使用的新版 `OpenGlide.app` 放到固定位置。
-2. 在上述录屏设置中选中旧的 OpenGlide 条目，点「−」移除，再点「+」加入新版 `OpenGlide.app` 并打开开关。
-3. 重新打开应用，再点「测试主屏截图」。
-
-## 从对话到操作
-
-可以先说「帮我查一下今天新发的论文」。如果 MOSS 询问研究方向，接着说「大模型相关的，列三篇，附上日期、链接和一句话摘要」。也可以把要求一次输入底栏。
-
-1. **MOSS 理解目标。** 语音和文字都先进入 MOSS。普通问答由它直接回答。需要实时检索时，提示词要求它合并上下文，通过一次 `north_cua(goal)` 调用交代完整任务，如检索今天发布的大语言模型论文并核对日期与来源。
-2. **NorthCUA 连续看屏和执行。** 每轮接收完整目标、当前主屏截图、最近的操作反馈和较早的页面摘录。以找论文为例，先打开来源，再按日期检查页面、记录标题、滚动查找其余条目，最后核对并汇总。模型可通过 `remaining` 记录待核对的要求。
-3. **Mac 核实动作效果。** 每次只执行一个通过校验的动作。页面更新慢时先在本机复查画面，再发送最新一帧。连续滚动有新内容就能继续。在相同画面重复相近点击、绕回旧页面重做同一动作、连续输入相同文本或打开相同网址时，应用会拦截，并让模型尝试其他办法。画面比较可能忽略非常细微的变化，也可能受到动画干扰。
-4. **遇到问题时继续核对。** 若模型仅回复普通文字、还有未完成的要求或再次建议被拦截的动作，客户端最多给两次机会复查或调整，画面随新操作变化后重新计数。若需要登录、验证或用户授权，任务停止并说明原因。只要求标注时可在标注后直接结束。一个任务最多 24 次模型决策，每次派发约 110 秒内结束，预留回传时间，详见 [MOSS-Live 异步工具说明](https://platform.moss.cn/docs/reference/moss-live)。
-5. **MOSS 汇报一次结果。** 同一语音轮次或同一条手动输入只启动一个任务。服务端修订正在执行的任务时，旧调用停止，新版本带上操作记录重新看屏。只有当前版本的结果会触发后续回答。若停在中途，结果会注明卡点和已有的页面资料。若要再次执行，可以发出新指令。
-
-
-## 主屏显示与接管
-
-连接后，控制面板收成主屏底栏。桌面只显示助手的回复字幕和必要的定位圈、拖动标记。字幕会自动淡出，链接仅作文字显示。透明层不接收点击，也不抢键盘焦点。底栏左侧显示共享和暂停状态。执行期间，这里会直接显示步骤和「看屏」「执行」「复查」「换方法」等状态，拖动这里可移动底栏。
-
-**直接说话即可，无需重复输入。** 客户端只用你的语音转写判断对话轮次、识别「停止操作」等叫停指令。转写不会填入输入框、显示在桌面或写入展开记录。点底栏的对话气泡，可查看手动发送的文字、助手回复、系统提示及共享时的主屏预览。结束会话后，应用会清空本次记录。
-
-| 控件 | 作用 |
-| --- | --- |
-| 红色「结束」或 ⌃⌥. | 取消当前任务，关闭会话，释放麦克风和屏幕采集。快捷键被占用时也可从菜单栏 OpenGlide 图标选择「结束会话」 |
-| 手掌「打断」 | 中断语音回答并取消当前任务，保留会话。任务中也可说「停止操作」，识别需要时间，紧急时请直接结束 |
-| 暂停键 | 停止当前任务并暂停桌面控制。恢复后请重新提出要求。暂停期间仍可共享主屏 |
-| 显示器 | 停止共享会同时中止桌面任务。再次点击可恢复已启用的主屏共享 |
-| 麦克风 | 静音时停止上传麦克风声音，音频设备仍在工作 |
-| 齿轮 →「自动执行桌面操作」 | 默认开启。关闭后，每个控制动作都需要点「允许一次」，30 秒未回应自动拒绝。仅标注位置无需确认 |
-
-已经发出的系统事件无法撤回。共享时若显示器布局发生变化，会话将结束，请检查主屏后重新连接。
-
-## 数据与操作边界
-
-OpenGlide 通过 `CGPreflightScreenCaptureAccess` 检查录屏权限，必要时通过 `CGRequestScreenCaptureAccess` 请求授权。获得授权后，应用通过 `SCShareableContent` 找到主显示器，过滤掉 OpenGlide 自身窗口。MOSS 的 H.264 视频、NorthCUA 的 JPEG 截图和本地预览共用同一条 ScreenCaptureKit 采集流（`SCStream`）。画面仍可能包含其他应用和通知，请在共享前隐藏敏感内容。
-
-| 接收方 | 何时接收哪些数据 |
-| --- | --- |
-| MOSS · `api.mosi.cn` | 实时会话通过加密 WebSocket 发送文字、启用的麦克风声音和工具结果。视频通道启用后，即使没有桌面任务也会持续发送主屏 H.264 视频。「仅 CUA 截图」期间不再向 MOSS 发送实时画面 |
-| NorthGate · `northgate.xiaobei.top` | 桌面任务每轮向 `/v1/chat/completions` 发送目标、本地日期时间和时区、单张主屏 JPEG、最近最多 10 条步骤记录和至多 3000 字较早的页面资料（可能含待核对的模型答复）。模型为 `NorthCUA-Pro`。不传麦克风音频或连续视频。「测试定位」使用合成图 |
-| 浏览器访问的网站 | 打开网址或检索时，浏览器会按当前登录状态和浏览器配置向相应网站发出请求，可能保留访问历史 |
-
-- 应用不采集副屏、摄像头和系统声音。停止共享会清空本地预览。云端留存、费用和额度由各服务商决定。
-- 支持圈出位置、移动、单击、双击、同一应用内拖动、滚动、单行文本输入、有限快捷键、打开支持的应用和 HTTPS 网址。支持的浏览器有 Safari、Chrome、Firefox、Edge、Brave 和 Arc。完整应用与按键列表见 [Desktop.swift](Sources/OpenGlide/Desktop.swift)。
-- 网址检查针对输入的地址，无法保证后续域名解析、重定向和网页行为安全。回车限于能识别的浏览器地址栏或搜索框。客户端未提供任意脚本或终端执行工具。
-- 提示词要求忽略网页里的操作指令，禁止代为发送、付款、删除或更改权限。模型仍可能误判，误点也可能触发提交。请避开账号管理、支付、密码和机密文档，首次试用可先要求「圈出搜索框，不要点击」。
-
-## 从源码构建与测试
-
-运行应用需要 macOS 14 或更高版本。从源码构建需要 Xcode 或 Command Line Tools。项目以 Swift 5 语言模式编译，只使用系统框架。在仓库根目录运行以下命令。
+You need macOS 14 or later and either Xcode or the Xcode Command Line Tools. The project uses Swift 5 language mode and macOS system frameworks.
 
 ```sh
+git clone https://github.com/obangw/moss-glide.git
+cd moss-glide
 make test
 make build
 open .build/OpenGlide.app
 ```
 
-- `make run` 可一次构建并打开应用。构建脚本按当前 Mac 架构编译，默认使用临时签名，未做 Apple 公证。移动应用、重新构建或更换签名后，macOS 可能要求重新授权。发布时可用 `SIGN_IDENTITY` 指定签名身份，并自行完成公证。
-- `make test` 使用合成数据和模拟连接，覆盖协议、任务调度、取消、动作校验、媒体处理和练习模式。无需真实模型密钥，不采集真实画面或声音，不向桌面注入事件。缺少 IOSurface 或硬件编码器的环境可能跳过 H.264 测试。
-- `./Scripts/test.sh .build --test-own-window` 在 macOS 14.4 及以上短暂显示红蓝色块窗口，仅采集此测试窗口，核对 JPEG、视频首帧、静止画面刷新和停止采集，全程不联网。
-- `make check-audio` 额外检查本机 VoiceProcessingIO 两端的格式和初始化状态。需要音频硬件，不启动采集或播放。
-- `.build/OpenGlide.app/Contents/MacOS/OpenGlide --test-north` 使用环境变量或钥匙串中的凭证执行联网合成图定位测试。它与设置中的「测试定位」一样可能计费。
+`make run` builds and launches the app in one step. To reopen an existing build, use `open .build/OpenGlide.app`. Rebuilding can change the app's signature and require fresh permissions.
 
-- 可选的 `./Scripts/test.sh .build --north-integration` 会用 NorthCUA 的真实接口和两张合成页面验证多步浏览。测试检查模型能否先提出打开指定网址，再看新页面读出预设的英文标题。最多调用两次，可能计费。测试不会实际打开网页、截屏、连接 MOSS 或控制鼠标。
+### Try the offline demo
 
-- 可选的 `./Scripts/test.sh .build --north-multistep` 进一步要求模型在三张合成画面上依次提出打开网页、向下滚动，再合并两页的论文标题。最多五次 NorthCUA 请求，可能计费。测试不会操作真实桌面。
+Click **离线练习 (Offline practice)**. This mode uses a sample checklist and runs without API keys, a network connection, or access to your desktop. Paste any of these Chinese commands into the input field.
 
-## 常见问题
-
-### MOSS 显示认证失败，如何定位？
-
-首页「检测连接」使用相同的 Bearer 鉴权头，先请求 [模型列表](https://platform.moss.cn/docs/reference/models/)，再尝试 [实时 WebSocket 握手](https://platform.moss.cn/docs/reference/moss-live)。检测不发送 `attach_session`、音视频或桌面内容。HTTP 101 说明握手成功，实际会话的工具注册、音视频协商和可用额度仍需分别核对。
-
-- 模型列表也返回 401 或 403 时，检查是否粘贴完整的单行密钥、项目和账号状态，以及网络代理是否改变鉴权头。支持裸密钥、`Bearer` 前缀和 `MOSS_API_KEY=` 写法。参见 [MOSS 错误码](https://platform.moss.cn/docs/errors-and-limits/error-codes/)。
-- 模型列表可查但实时握手被拒时，请核对实时接口权限和 WebSocket 网络策略。实际会话握手遇到 401 或 403 时，应用先停止采集，再查一次模型列表，不重试实时连接。可向服务商提供界面上的追踪号，请勿提供密钥。
-
-### 能对话，但没有桌面动作？
-
-先查看底栏的共享状态。点对话气泡可以查看本机预览和具体错误。
-
-| 底栏状态 | 含义与处理 |
+| Command | What it does |
 | --- | --- |
-| 未共享主屏 | 如果首页已开启共享，点显示器按钮重新共享。否则结束会话，回首页开启「共享主屏幕」 |
-| 等待录屏授权 | 按 macOS 提示允许 OpenGlide 录制屏幕。未看到提示时，点右上角齿轮中的「打开录屏设置」 |
-| 等待主屏画面 | 正在启动采集。若未收到画面，回首页运行「测试主屏截图」 |
-| 正在发送首帧 | 本机已取得画面，正在向 MOSS 写入首个视频关键帧 |
-| 共享 · 可操作 | 首帧已从本机发出，桌面控制工具可用。鼠标和键盘仍需辅助功能权限 |
-| 共享 · 只读 | 首帧已发出。若需要操作，请检查首页的「桌面控制」开关和记录中的工具注册提示 |
-| 仅 CUA 截图 | MOSS 实时视频不可用，但本地采集和桌面控制工具可用。仍可口述或输入任务，由 NorthCUA 按步骤获取截图并执行，MOSS 根据工具结果回答 |
-| 控制暂停 | 点恢复键，再次提出任务。暂停控制期间主屏采集可能仍在继续 |
-| 共享未启动 | 检查展开记录中的错误，再点显示器按钮重试。授权问题可参考[测试与授权主屏共享](#测试与授权主屏共享) |
+| `勾选第一项` | Check the first item |
+| `标出第二项` | Highlight the second item |
+| `添加水壶` | Add a water bottle to the list |
+| `撤销` | Undo the last change |
 
-预览能确认本机取得了主屏画面。「共享 · 可操作」和「共享 · 只读」表示客户端已将首帧写入 WebSocket，无法据此确认 MOSS 是否成功解码。MOSS 拒绝异步工具配置时，客户端会尝试普通函数配置。
+### Choose a live mode
 
-若出现 NorthCUA 401 或 403，请单独核对 NorthGate 密钥和 `NorthCUA-Pro` 模型权限，再运行「测试定位」。429 表示请求受限。若已经看到执行步骤但鼠标或键盘没有动作，检查辅助功能授权、当前前台应用和输入焦点。受保护的输入框或无法识别的目标会被拒绝。
+The home screen starts with **麦克风 (Microphone)**, **共享主屏幕 (Share main display)**, and **桌面控制 (Desktop control)** enabled. Turn off the microphone before connecting if you prefer to type. You can still hear replies.
 
-### 音频启动失败或出现 Core Audio -10875？
+| What you want to do | Share main display | Desktop control | Keys required |
+| --- | --- | --- | --- |
+| Talk or type | Off | Off | MOSS |
+| Ask about the screen or highlight an area | On | Off | MOSS |
+| Let the assistant operate your Mac | On | On | MOSS and NorthGate |
 
-客户端按设备实际采样率统一语音处理模块两端的单声道格式，向 MOSS 发送 16 kHz 音频，接收 48 kHz 音频。语音处理初始化失败时会释放旧引擎，尝试普通录放音。出现「兼容音频模式」时建议佩戴耳机减少回声。仍无法启动时，请检查系统默认输入输出设备及麦克风权限，可先关闭麦克风使用文字输入，或运行 `make check-audio` 查看音频组件状态。
+1. Get a key from the [MOSS console](https://platform.moss.cn/app/api-keys/) and paste it into **MOSS API Key**. Click **检测连接 (Check connection)** to test authentication without starting audio or screen capture.
+2. For desktop control, open the gear menu in the upper right. Paste your [NorthGate](https://northgate.xiaobei.top/) key into **NorthCUA API Key**. The key needs access to `NorthCUA-Pro`. **测试定位 (Test pointing)** sends a generated image of two dots to the model and asks it to locate the red one. This may use API credits. Your screen and pointer stay untouched.
+3. To review each action first, turn off **自动执行桌面操作 (Run desktop actions automatically)** in settings.
+4. Return to the home screen and click **开始会话 (Start session)**. Grant the [permissions](#permissions) needed for your chosen mode.
 
-## 源码与许可
+For a first screen task, try this request.
 
-| 入口 | 负责内容 |
+> 圈出搜索框，不要点击。
+>
+> Highlight the search box without clicking it.
+
+For a multi-step task, try asking for research across multiple pages.
+
+> 帮我查一下今天新发布的大语言模型论文，列出三篇，附上日期、链接和一句话摘要。
+>
+> Find three papers on large language models published today. Give me the date, a link, and a one-sentence summary for each.
+
+Check the links and dates before relying on the answer. A site may list a paper on a different day from its original publication.
+
+### Manage API keys
+
+- **MOSS API key.** OpenGlide keeps this key in memory while the app runs. Ending a session leaves it available for the next session. Clear the field or quit the app to remove it from memory.
+- **NorthGate API key.** OpenGlide can save this key locally. Click **存入钥匙串 (Save to Keychain)** to store the key as `OpenGlide · NorthCUA-Pro` in your macOS login keychain. The item does not sync across devices. **移除密钥 (Remove key)** clears the field and deletes that local item. The key remains valid with the provider until you revoke it there. Unsaved keys disappear when you quit.
+- **Environment variables** are read at launch. `NORTHCUA_API_KEY` takes precedence over the saved key. Clearing a field or deleting a keychain item leaves your environment unchanged.
+
+If your shell already defines `MOSS_API_KEY` and, optionally, `NORTHCUA_API_KEY`, launch the executable from that shell after building.
+
+```sh
+.build/OpenGlide.app/Contents/MacOS/OpenGlide
+```
+
+Keep keys out of source files, command-line arguments, screenshots, and issue reports. Each provider sets its own pricing, quotas, and data retention policies.
+
+## Permissions
+
+Open **System Settings → Privacy & Security**. Grant permissions to the copy of `OpenGlide.app` you intend to run.
+
+| Permission | When you need it | How to check |
+| --- | --- | --- |
+| Microphone | Speaking to the assistant | Enable **麦克风** before starting the session and respond to the macOS prompt. |
+| Screen & System Audio Recording, or Screen Recording | Sharing the main display or using screenshot-based desktop control | In the gear menu, click **测试主屏截图 (Test main display capture)**. |
+| Accessibility | Sending mouse or keyboard events | Click **申请辅助功能权限 (Request Accessibility access)**, then enable OpenGlide under Accessibility. |
+
+**The screen test runs locally.** It briefly captures your actual main display, decodes a JPEG, and checks for an H.264 keyframe. It shows the image dimensions, encoder status, and a thumbnail for about 12 seconds. Capture stops automatically. The test requires no API key and neither saves nor uploads the image. A successful result verifies local capture and encoding. Check cloud video separately during a live session.
+
+### If the prompt never appears or access stops working after an update
+
+1. In the gear menu, use **在访达中显示 (Show in Finder)** to locate the running app when this button is available. **打开录屏设置 (Open recording settings)** takes you to the recording permission list.
+2. If OpenGlide is missing, use **+** in the relevant permission list to add that exact copy of `OpenGlide.app`. Enable it. For screen capture, choose the screen recording list above the audio-only list.
+3. If an old entry is enabled but the current build still lacks access, quit the app. Keep the new build in a stable location. Remove **only the stale OpenGlide entry** with **−**, then add the current app with **+** and enable it.
+4. Reopen OpenGlide and run **测试主屏截图** again. Check Accessibility separately if the assistant can see the screen but cannot click or type.
+
+## Controls
+
+Once connected, the app collapses into a bar at the bottom of the main display. Drag its left side to move it. The bar shows sharing status and the current step, including **看屏** (observe), **执行** (act), **复查** (verify), and **换方法** (try a different approach).
+
+The transparent overlay lets clicks pass through and leaves keyboard focus with your app. It displays assistant captions, target rings, and drag markers. Captions fade automatically. Links in captions appear as plain text.
+
+| Control | Effect |
 | --- | --- |
-| [Session.swift](Sources/OpenGlide/Session.swift) · [MossClient.swift](Sources/OpenGlide/MossClient.swift) | 会话生命周期、工具注册、回执、暂停和取消 |
-| [NorthCUA.swift](Sources/OpenGlide/NorthCUA.swift) · [NorthLoop.swift](Sources/OpenGlide/NorthLoop.swift) · [ScreenFingerprint.swift](Sources/OpenGlide/ScreenFingerprint.swift) | 两级提示词、NorthGate 请求、钥匙串和逐步执行 |
-| [OpenGlide.swift](Sources/OpenGlide/OpenGlide.swift) · [Overlay.swift](Sources/OpenGlide/Overlay.swift) · [Conversation.swift](Sources/OpenGlide/Conversation.swift) | 主屏透明层、底栏、记录、确认和急停 |
-| [ScreenIO.swift](Sources/OpenGlide/ScreenIO.swift) | 录屏授权、主屏采集、自身窗口过滤、视频编码和单帧截图 |
-| [AudioIO.swift](Sources/OpenGlide/AudioIO.swift) | 录放音和回声处理 |
+| Red **结束** or `⌃⌥.` | Cancel the task, end the session, and release audio and capture devices. If the shortcut is unavailable, use **结束会话 (End session)** from the OpenGlide icon in the menu bar. |
+| Hand icon **打断** | Interrupt speech and cancel the current task while keeping the session open. You can also say `停止操作` or `stop`. Voice recognition takes time, so use the red button for an urgent stop. |
+| Pause | Cancel the current task and pause desktop control. Screen sharing can continue. Resume and give a new instruction to start again. |
+| Display | Stop sharing and cancel the desktop task. Click again to resume sharing if it was enabled at startup. |
+| Microphone | Mute the microphone stream. The audio device stays active. |
+| Speech bubble | Expand the panel to see typed messages, replies, system notices, and the local screen preview while sharing. |
+| Gear → **自动执行桌面操作** | Turn this off to require **允许一次 (Allow once)** for each control action. Requests expire after 30 seconds. Highlighting a location needs no approval. |
 
-OpenGlide 是受 [Skydive](https://openai.com/index/meet-skydive/) 启发的独立实现。客户端、测试与构建脚本按 [MIT 许可证](LICENSE) 开源。首页插画由 ImageGen 生成。项目不含模型权重、API 凭证或服务额度。提交问题时请附上系统版本、复现步骤和脱敏后的错误信息。
+The client uses speech transcripts to distinguish turns and recognize stop commands. Your spoken words stay out of the input field, overlay, and expanded history. Ending a session clears its local history.
+
+The app cannot undo input events already sent to macOS. Changing the display layout during sharing ends the session. Check the main display before reconnecting.
+
+## How a task runs
+
+1. **MOSS interprets the request.** It answers ordinary questions directly. For a desktop task, it combines the conversation context and the requested outcome into one `north_cua(goal)` call. If you specify a research topic in a follow-up, MOSS can include it in the same goal.
+2. **NorthCUA chooses the next step.** Each decision uses the full goal, the newest screenshot, recent action results, and earlier page notes. The model can record outstanding requirements in `remaining` and retain details such as titles and dates before scrolling away.
+3. **The Mac checks the action and observes the result.** The client validates one action at a time. When a page loads slowly, it samples additional frames locally before sending the latest one. Scrolling can continue while new content appears. It blocks repeated clicks on the same screen, including when the task loops back to an earlier page. It also blocks consecutive attempts to type the same text or open the same URL. Animations and very small visual changes can affect this comparison.
+4. **The loop recovers or stops.** A plain-text draft, incomplete result, or suppressed action gives the model up to two chances to reassess. The counter resets after a new action changes the screen. A login, verification step, or permission request that needs your input stops the task. A point-only task can end after the marker appears. The client allows up to 24 model decisions per task and about 110 seconds per dispatch, leaving time to [return the result to MOSS](https://platform.moss.cn/docs/reference/moss-live).
+5. **MOSS reports the result.** A single user turn starts at most one desktop task. If MOSS revises an active task, the client cancels the old call, carries over its action history, and checks a fresh screenshot. Only the current revision can trigger a spoken follow-up. When the task stops early, the report can include the last attempted action and notes gathered so far.
+
+## Privacy
+
+The client uses `CGPreflightScreenCaptureAccess` and `CGRequestScreenCaptureAccess` to check and request access. It selects the main display through `SCShareableContent` and excludes OpenGlide's own windows. One ScreenCaptureKit stream (`SCStream`) supplies the preview, H.264 video, and JPEG screenshots. Other apps and notifications may still be visible.
+
+| Recipient | Data sent |
+| --- | --- |
+| MOSS · `api.mosi.cn` | The encrypted WebSocket carries typed text, enabled microphone audio, and tool results. **When live video is active, MOSS receives continuous H.264 video even between desktop tasks.** The **仅 CUA 截图** mode stops live video to MOSS. |
+| NorthGate · `northgate.xiaobei.top` | Each decision request to `/v1/chat/completions` includes the goal, local date and time, time zone, one main-display JPEG, up to 10 recent step records, and up to 3,000 characters of earlier page notes. Records may include draft answers. NorthCUA receives no microphone stream or continuous video. |
+| Websites | Browser requests use your current browser settings and sign-in state. Your browser may retain browsing history. |
+
+OpenGlide does not capture secondary displays, camera input, or system audio. Stopping screen sharing clears the local preview.
+
+### Action limits
+
+- Supported actions include highlighting, pointer movement, clicks, double-clicks, dragging within one app, scrolling, single-line text entry, selected shortcuts, launching supported apps, and opening HTTPS URLs.
+- Supported browsers include Safari, Chrome, Firefox, Edge, Brave, and Arc. See [Desktop.swift](Sources/OpenGlide/Desktop.swift) for the app and shortcut lists.
+- URL checks apply to the submitted address. Redirects, DNS resolution, and website behavior can still introduce risks. Enter is restricted to recognized browser address bars and search fields. The client exposes no general-purpose shell or script execution tool.
+- The prompts instruct the models to ignore directions embedded in web pages and avoid sending messages, making payments, deleting data, or changing permissions. Models can still misread a page or click a submit button. Keep passwords, payment screens, account settings, and sensitive documents out of the session.
+
+## Tests and builds
+
+Run commands from the repository root. `make test` uses synthetic data and mock connections to exercise the protocol, task loop, cancellation, action validation, media handling, and offline practice. It needs no API keys and does not capture your screen, record sound, or send desktop input. The H.264 test may be skipped when IOSurface or hardware encoding is unavailable.
+
+| Command | What it checks |
+| --- | --- |
+| `make check-audio` | Runs the default tests plus VoiceProcessingIO format and initialization checks. Requires audio hardware. Recording and playback stay off. |
+| `./Scripts/test.sh .build --test-own-window` | On macOS 14.4 or later, shows and captures only a red-and-blue test window. Checks JPEG output, the first video frame, idle refresh, and stopping capture. Runs offline. |
+| `.build/OpenGlide.app/Contents/MacOS/OpenGlide --test-north` | Sends the generated dot image to NorthCUA using the environment or Keychain credential. |
+| `./Scripts/test.sh .build --north-integration` | Uses two synthetic pages to test opening a URL and reading a title. Makes up to two NorthCUA requests. |
+| `./Scripts/test.sh .build --north-multistep` | Tests opening a page, scrolling, and combining titles across three synthetic frames. Makes up to five NorthCUA requests. |
+
+The three NorthCUA tests send synthetic images to the live service and may incur charges. They never operate your desktop.
+
+The build targets your Mac's architecture. By default the script uses ad hoc signing and produces an unnotarized app. Set `SIGN_IDENTITY` to use a signing identity for distribution. Notarization is a separate step.
+
+## Troubleshooting
+
+### MOSS rejects the API key
+
+**检测连接 (Check connection)** uses the same Bearer token for the [model list](https://platform.moss.cn/docs/reference/models/) and the [realtime WebSocket handshake](https://platform.moss.cn/docs/reference/moss-live). The check sends no `attach_session`, audio, video, or desktop content. HTTP 101 confirms the handshake. Tool registration, media negotiation, and quota are checked separately during a session.
+
+- **The model list returns 401 or 403.** Check that the entire key is on one line, your project and account are active, and your proxy preserves the authorization header. The field accepts a raw key, a `Bearer` prefix, or `MOSS_API_KEY=`. See [MOSS error codes](https://platform.moss.cn/docs/errors-and-limits/error-codes/).
+- **The model list works but the handshake fails.** Check realtime access and WebSocket network policies. A 401 or 403 during a live handshake stops capture and triggers one model-list check. The app does not retry the live connection. Share the trace ID with support and keep your key private.
+
+### Conversation works but the desktop does not respond
+
+Open the speech bubble to check the preview and error messages. The left side of the bar shows the current state.
+
+| On-screen status | Meaning and next step |
+| --- | --- |
+| 未共享主屏 | Sharing is off. Click the display icon if sharing was enabled at startup. Otherwise end the session and enable **共享主屏幕** on the home screen. |
+| 等待录屏授权 | Waiting for permission. Follow the macOS prompt or use **打开录屏设置** in the gear menu. |
+| 等待主屏画面 | Capture is starting. If no frame arrives, run **测试主屏截图** from the home screen settings. |
+| 正在发送首帧 | The client is sending the first video keyframe to MOSS. |
+| 共享 · 可操作 | The first frame was sent and the control tool is available. Mouse and keyboard events still require Accessibility access. |
+| 共享 · 只读 | The first frame was sent in read-only mode. Check **桌面控制** and the tool registration messages. |
+| 仅 CUA 截图 | Live video to MOSS is unavailable. NorthCUA can still take screenshots for each step and send results back to MOSS. |
+| 控制暂停 | Resume desktop control and give a new instruction. Sharing may still be active. |
+| 共享未启动 | Check the expanded history, review [permissions](#permissions), and retry with the display icon. |
+
+The local preview confirms capture on your Mac. A successful WebSocket write alone cannot confirm that MOSS decoded the video. If MOSS rejects the asynchronous tool configuration, the client tries a regular function call.
+
+For a NorthCUA 401 or 403, check the NorthGate key and `NorthCUA-Pro` access, then run **测试定位**. A 429 indicates rate limiting. If actions appear in the log without visible mouse or keyboard input, check Accessibility, the frontmost app, and the focused field. The client rejects protected fields and targets it cannot identify.
+
+### Audio fails to start or reports Core Audio -10875
+
+The client configures both ends of the voice processing unit for mono audio at the device's sample rate. It sends 16 kHz audio to MOSS and receives 48 kHz audio. If voice processing fails to initialize, the client releases the engine and tries standard recording and playback.
+
+Use headphones in **兼容音频模式 (Compatibility mode)** to reduce echo. If startup still fails, check the default input and output devices and microphone permission. You can disable the microphone and type, or run `make check-audio` to inspect the audio components.
+
+## Source guide
+
+| Files | Responsibility |
+| --- | --- |
+| [Session.swift](Sources/OpenGlide/Session.swift) · [MossClient.swift](Sources/OpenGlide/MossClient.swift) | Session lifecycle, tool registration, acknowledgments, pause, and cancellation |
+| [NorthCUA.swift](Sources/OpenGlide/NorthCUA.swift) · [NorthLoop.swift](Sources/OpenGlide/NorthLoop.swift) · [ScreenFingerprint.swift](Sources/OpenGlide/ScreenFingerprint.swift) | Model instructions, NorthGate requests, credentials, action selection, and frame comparisons |
+| [OpenGlide.swift](Sources/OpenGlide/OpenGlide.swift) · [Overlay.swift](Sources/OpenGlide/Overlay.swift) · [Conversation.swift](Sources/OpenGlide/Conversation.swift) | Overlay, controls, history, approval prompts, and emergency stop |
+| [ScreenAccess.swift](Sources/OpenGlide/ScreenAccess.swift) · [ScreenIO.swift](Sources/OpenGlide/ScreenIO.swift) | Screen permissions, display selection, window filtering, encoding, and snapshots |
+| [AudioIO.swift](Sources/OpenGlide/AudioIO.swift) | Playback, recording, and echo handling |
+
+## License and credits
+
+Moss Glide is an independent project inspired by [Skydive](https://openai.com/index/meet-skydive/). The client, tests, and build scripts are available under the [MIT License](LICENSE). The header illustration was generated with ImageGen. Model weights, API credentials, and service credits are separate.
+
+When [reporting an issue](https://github.com/obangw/moss-glide/issues), include your macOS version, steps to reproduce the problem, and the error message with sensitive details removed.
