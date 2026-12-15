@@ -30,10 +30,10 @@ struct MiniBar: View {
     var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 7) {
-                if s.busy { ProgressView().controlSize(.small) }
+                if s.busy || !s.currentActivity.isEmpty { ProgressView().controlSize(.small) }
                 else { Meter(level:s.level) }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.busy ? s.currentActivity : s.connectionTitle)
+                    Text(s.connectionTitle)
                         .lineLimit(1).minimumScaleFactor(0.77).monospacedDigit()
                         .font(.system(size: 13, weight: .semibold))
                     Text(s.mode == .demo ? "离线示例" : s.screenSummary)
@@ -41,7 +41,7 @@ struct MiniBar: View {
                         .lineLimit(1).minimumScaleFactor(0.85)
                 }
             }.frame(width: 108, height: 56).overlay(DragZone())
-                .help(s.busy ? "\(s.route.title) · \(s.currentActivity)" : (s.status.isEmpty ? s.screenSummary : s.status))
+                .help(!s.currentActivity.isEmpty ? "\(s.route.title) · \(s.currentActivity)" : (s.status.isEmpty ? s.screenSummary : s.status))
             let empty = s.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
             HStack(spacing: 5) {
                 TextField(s.mode == .demo ? "试试「勾选第一项」" : "说话或输入指令…", text: $s.draft)

@@ -74,6 +74,17 @@ private final class DirectFixture {
         socket.emit("response.done",["response":["id":response ?? id,"status":"completed","output":[item]] as JSON])
     }
 
+    func startReply(_ run: String, fromRequest: Bool = false) {
+        var event: JSON = ["run_id":run, "kind":"speech"]
+        if fromRequest { event["client_event_id"] = socket.events.last!["event_id"]! }
+        socket.emit("response.created",event)
+    }
+
+    func endReply(_ run: String, _ text: String, status: String = "completed") {
+        socket.emit("output.transcript.done",["run_id":run,"text":text])
+        socket.emit("response.ended",["run_id":run,"status":status])
+    }
+
     func acknowledge() {
         let item = outputs.last!
         socket.emit("conversation.item.created",["item":item])
@@ -301,6 +312,8 @@ private final class DirectFixture {
         precondition(!f.session.status.contains("moss-synthetic"))
     }
 
+    try await testDirectContinuity(open:open,scroll:scroll)
+
     // A stale, unchanged image must block repeat clicks without stopping a different operation.
     let turn = MossDirect()
     var performed = [String]()
@@ -321,4 +334,144 @@ private final class DirectFixture {
     clock = 111
     precondition((try? deadline.begin("expired")) == nil)
     print("PASS MOSS direct: single key, frame → result → receipt → next action, pause, approval, video loss, replay and limits")
+}
+
+@MainActor private func testDirectContinuity(open: JSON, scroll: JSON) async throws {
+    let query = "帮我查一下 arXiv 最近的论文，读第一篇，然后向下滚一屏读第二篇"
+    let finish: JSON = ["action":"finish","result":"已核对两个标题。"]
+
+    // Real-time sync tools can continue the *same* run and response ID.
+    do {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        f.firstFrame()
+        f.session.send(query)
+        let user = f.socket.events.last!["item"] as! JSON
+        f.socket.emit("conversation.item.created",["item":user])
+        let typed = f.socket.events.last!["response"] as! JSON
+        let prompt = typed["instructions"] as! String
+        precondition(prompt.contains("WebSearch") && prompt.contains("open_url") && !prompt.contains(query))
+        f.startReply("one",fromRequest:true)
+        var start = open
+        start["remaining"] = "核实两个标题并向下滚动"
+        f.call("open-list",start,response:"same")
+        try await f.waitUntil { f.frames.count == 1 }
+        f.screenID = 2
+        f.actionFrame(f.frames[0],Data([7]))
+        f.socket.sentCallbacks.removeFirst()()
+        try await f.waitUntil { !f.session.busy }
+        precondition(f.session.connectionTitle.contains("等回执"))
+        let firstResult = f.outputs.last!
+        f.call("too-early",scroll,response:"same")
+        f.acknowledge()
+        precondition(f.replies == 1 && f.actions == ["open_url"])
+        f.socket.emit("conversation.item.created",["item":firstResult])
+        precondition(f.session.connectionTitle.contains("等续答"))
+        let continuation = f.socket.events.last!["response"] as! JSON
+        precondition(Set(continuation.keys) == ["call_ids"])
+        f.call("open-list",start,response:"same") // duplicate summary after receipt
+        f.call("scroll-list",scroll,response:"same")
+        try await f.waitUntil { f.frames.count == 2 }
+        f.screenID = 3
+        f.actionFrame(f.frames[1],Data([9]))
+        f.socket.sentCallbacks.removeFirst()()
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        f.call("finish-list",finish,response:"same")
+        try await f.waitUntil { f.outputs.last?["call_id"] as? String == "finish-list" }
+        f.acknowledge()
+        f.call("after-finish",open,response:"same")
+        precondition(f.actions == ["open_url","scroll"] && !f.session.busy && f.replies == 4)
+        precondition(f.session.currentActivity.isEmpty)
+    }
+
+    // A spoken lookup can get an ordinary text answer before *any* local action.
+    // A separate instructions-only request can recover, never replaying an action.
+    do {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        f.firstFrame()
+        f.socket.emit("input.transcript.updated",["turn":"7","text":"帮我查一下"])
+        f.startReply("voice")
+        f.socket.emit("input.transcript.done",["turn":"7","text":query])
+        f.endReply("voice","根据搜索结果，有三篇。")
+        let retry = f.socket.events.last!["response"] as! JSON
+        precondition((retry["instructions"] as? String)?.contains("open_url") == true)
+        precondition(retry["call_ids"] == nil && retry["interrupt"] as? Bool == false)
+        f.startReply("recover",fromRequest:true)
+        f.call("local-open",open)
+        try await f.waitUntil { f.frames.count == 1 }
+        f.screenID = 2
+        f.actionFrame(f.frames[0],Data([1]))
+        f.socket.sentCallbacks.removeFirst()()
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        f.startReply("progress",fromRequest:true)
+        f.endReply("progress","我打开了网页，稍等。")
+        let second = f.socket.events.last!["response"] as! JSON
+        precondition((second["instructions"] as? String)?.contains("scroll") == true)
+        f.startReply("last",fromRequest:true)
+        f.endReply("last","稍等。")
+        f.call("too-late",scroll)
+        precondition(f.replies == 3 && !f.session.busy && f.actions == ["open_url"])
+        precondition(f.session.currentActivity.isEmpty)
+        precondition(f.session.transcript.contains { $0.text.contains("已停止重试") })
+        precondition(!f.session.transcript.contains { $0.text.contains(query) })
+    }
+
+    for (user,answer,status) in [("你好","你好","completed"),("不要搜索，只解释","好的","completed"),
+                                  (query,"需要登录","completed"),(query,"你要哪个领域？","completed"),
+                                  (query,"","aborted"),(query,"","failed")] {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        f.firstFrame()
+        f.socket.emit("input.transcript.done",["turn":"1","text":user])
+        f.startReply("initial")
+        f.endReply("initial",answer,status:status)
+        precondition(f.replies == 0 && f.actions.isEmpty)
+    }
+    do {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        f.firstFrame()
+        f.socket.emit("input.transcript.done",["turn":"1","text":query])
+        f.startReply("voice")
+        f.endReply("voice","我来查一下。")
+        let request = f.socket.events.last!["event_id"]!
+        f.session.interrupt()
+        f.socket.emit("response.created",["run_id":"old","client_event_id":request])
+        f.call("after-cancel",open)
+        precondition(!f.session.busy && f.replies == 1 && f.actions.isEmpty)
+    }
+    do {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        f.firstFrame()
+        f.session.receiptTimeout = 0.1
+        f.input(1)
+        f.call("point",["action":"point","x":300,"y":300])
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        try await f.waitUntil { f.session.transcript.contains { $0.text.contains("未收到 MOSS 下一步") } }
+        f.call("late",open)
+        precondition(!f.session.busy && f.actions.isEmpty)
+    }
+    do {
+        // A finish report based solely on hosted search can't complete a local lookup.
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        f.firstFrame()
+        f.socket.emit("input.transcript.done",["turn":"1","text":query])
+        f.startReply("premature")
+        f.call("before-search",finish)
+        try await f.waitUntil { !f.session.busy }
+        precondition((f.outputs.last!["output"] as? String)?.contains("open_url") == true)
+        f.acknowledge()
+        f.call("blocked",["action":"finish","blocked":true,"result":"需要登录"])
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        f.call("after-block",open)
+        precondition(f.actions.isEmpty && !f.session.busy && f.session.currentActivity.isEmpty)
+    }
+    print("PASS direct lookup policy, same-run continuation, bounded retries, finish, stop and response timeout")
 }

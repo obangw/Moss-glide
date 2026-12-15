@@ -3,8 +3,22 @@ import CoreText
 import Foundation
 import VideoToolbox
 
+private let liveListURL = "https://arxiv.org/list/cs.CL/recent"
+
+private enum LivePage {
+    case blank, top, bottom
+
+    var missingResult: String {
+        switch self {
+        case .blank: return "未收到打开 arXiv 论文列表的桌面请求。"
+        case .top: return "打开列表后未收到向下滚动的桌面请求。"
+        case .bottom: return "未能从最终回复中按顺序核实两屏上的三个标题。"
+        }
+    }
+}
+
 /// Draw directly into an encoder buffer. No application, browser, or display is needed.
-private func syntheticLivePage(width: Int, height: Int, title: String?) throws -> CVPixelBuffer {
+private func syntheticLivePage(width: Int, height: Int, page: LivePage, titles: [String]) throws -> CVPixelBuffer {
     var storage: CVPixelBuffer?
     let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
     guard CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attrs, &storage) == kCVReturnSuccess,
@@ -31,10 +45,18 @@ private func syntheticLivePage(width: Int, height: Int, title: String?) throws -
         canvas.textPosition = CGPoint(x: (960 - width)/2, y: y)
         CTLineDraw(line, canvas)
     }
-    label(title == nil ? "New Tab" : "https://arxiv.org/", 490, 26)
-    if let title {
-        label("Sample title", 335, 35)
-        label(title, 205, 82)
+    label(page == .blank ? "New Tab" : liveListURL, 490, 26)
+    if page != .blank {
+        label("arXiv   /   Computation and Language", 390, 36)
+        label("Recent submissions   |   3 papers", 338, 30)
+        if page == .top {
+            label("[1]   " + titles[0], 235, 64)
+            label("[2]   " + titles[1], 130, 64)
+            label("More papers below", 38, 28)
+        } else {
+            label("[3]   " + titles[2], 195, 64)
+            label("End of list", 38, 28)
+        }
     }
     return buffer
 }
@@ -46,10 +68,31 @@ private func syntheticLivePage(width: Int, height: Int, title: String?) throws -
     var encoded: Data?
     var firstSent = false
     var prompted = false
-    var call: String?
-    var updated = false
-    var continued = false
+    var page = LivePage.blank
+    var call: (id: String, args: MossClient.JSON)?
+    var submitted: String?
+    var waits = 0
+    var finished = false
     var matched = false
+
+    // The production parser has already checked the URL, coordinates and line count.
+    // Only the simulated page changes. Never call DesktopAction.perform here.
+    func simulate(_ action: DesktopAction, arguments: MossClient.JSON) throws -> String {
+        switch page {
+        case .blank:
+            guard action.actionName == "open_url", let url = action.reviewText,
+                  [liveListURL, liveListURL + "/"].contains(url) else { throw ScreenFailure(page.missingResult) }
+            page = .top
+            return "已向浏览器请求\(action.summary)，请等待页面加载后核对画面"
+        case .top:
+            guard action.actionName == "scroll", let lines = arguments["lines"] as? Int, lines < 0
+            else { throw ScreenFailure(page.missingResult) }
+            page = .bottom
+            return "已发送操作「\(action.summary)」，请检查新画面确认结果"
+        case .bottom:
+            throw ScreenFailure("已到列表末尾，收到额外的桌面操作。")
+        }
+    }
 
     func wait(_ timeout: String, refresh: (() -> Void)? = nil, until ready: () -> Bool) async throws {
         var lastRefresh = ProcessInfo.processInfo.systemUptime
@@ -87,7 +130,8 @@ private func syntheticLivePage(width: Int, height: Int, title: String?) throws -
     }
 }
 
-/// Opt-in, one text request and one simulated desktop action. Log only fixed
+/// Opt-in, one research request, two simulated actions and up to three waits.
+/// An optional finish call still needs a verified spoken reply. Log only fixed
 /// status messages, never credentials, tool arguments, transcripts or server errors.
 @MainActor func testMossLiveDirectIntegration() async throws {
     guard let token = ProcessInfo.processInfo.environment["MOSS_API_KEY"],
@@ -96,8 +140,11 @@ private func syntheticLivePage(width: Int, height: Int, title: String?) throws -
     let client = MossClient()
     defer { client.close() }
     let probe = LiveProbe()
-    let first = ["SILVER", "GOLDEN", "AMBER", "PURPLE", "GREEN", "BLUE"].randomElement()!
-    let last = ["RIVER", "MOON", "LAKE", "CLOUD", "FOREST", "HILL"].randomElement()!
+    let request = "帮我查一下 arXiv 计算与语言最新列表（\(liveListURL)）里的前三篇论文，按顺序告诉我它们的英文原题。"
+    let turn = MossDirect(request:request)
+    let first = ["SILVER", "GOLDEN", "AMBER", "PURPLE", "GREEN", "BLUE"].shuffled()
+    let last = ["RIVER", "MOON", "LAKE", "CLOUD", "FOREST", "HILL"].shuffled()
+    let titles = (0..<3).map { first[$0] + " " + last[$0] }
     client.onToolsReady = { enabled in if !enabled { probe.failure = "MOSS 未注册 desktop 工具。" } }
     client.onReady = { config in
         probe.video = config
@@ -109,26 +156,36 @@ private func syntheticLivePage(width: Int, height: Int, title: String?) throws -
     client.onAudio = { _, acknowledge in acknowledge() }
     client.onFirstScreenFrameSent = { probe.firstSent = true }
     client.onTool = { id, name, args in
-        guard probe.prompted, probe.call == nil, name == "desktop",
-              let action = try? DesktopAction.parse(name: name, arguments: args),
-              action.actionName == "open_url", let url = action.reviewText,
-              ["https://arxiv.org", "https://arxiv.org/"].contains(url) else {
-            probe.failure = "未收到预期的单次 desktop.open_url 调用。"
+        guard probe.prompted, !probe.finished, !probe.matched, probe.call == nil,
+              turn.pendingCall == nil, name == "desktop", turn.steps < 6 else {
+            probe.failure = "收到意外、重叠或超出次数限制的工具调用。"
             return
         }
-        probe.call = id
+        probe.call = (id, args)
     }
     client.onToolCancelled = { _ in probe.failure = "MOSS 取消了模拟操作。" }
     client.onToolContinued = { id in
-        guard probe.updated, id == probe.call, !probe.continued else {
+        guard id == probe.submitted, id == turn.pendingCall else {
             probe.failure = "工具回执不匹配。"
             return
         }
-        probe.continued = true
+        probe.submitted = nil
+        turn.received(id)
+    }
+    client.onDesktopReplyEnded = { [weak client] completed, answer in
+        guard probe.prompted, probe.call == nil, turn.pendingCall == nil, probe.page != .bottom else { return }
+        if completed, let prompt = try? turn.recovery(after:answer) {
+            client?.requestDesktopDecision(prompt)
+        } else { probe.failure = probe.page.missingResult }
     }
     client.onTranscript = { user, _, text, final in
-        guard !user, final, probe.continued else { return }
-        if text.uppercased().filter(\.isLetter).contains(first + last) { probe.matched = true }
+        guard !user, final, probe.page == .bottom, probe.call == nil, turn.pendingCall == nil else { return }
+        var reply = text.uppercased().filter(\.isLetter)
+        for title in titles {
+            guard let range = reply.range(of: title.filter(\.isLetter)) else { return }
+            reply.removeSubrange(..<range.upperBound)
+        }
+        probe.matched = true
     }
     client.connect(apiKey: token, instructions: MossDirect.instructions, tools: [MossDirect.tool(pointOnly: false)])
     try await probe.wait("等待 MOSS 媒体协商超时。") { probe.video != nil }
@@ -137,24 +194,58 @@ private func syntheticLivePage(width: Int, height: Int, title: String?) throws -
     let w = Int(size.width), h = Int(size.height)
     let encoder = try ScreenEncoder(width: w, height: h, fps: config.fps, bitrateKbps: config.bitrateKbps,
                                     keyframeIntervalMs: config.keyframeIntervalMs)
-    let blank = try await probe.keyframe(encoder, syntheticLivePage(width: w, height: h, title: nil))
+    let frames = ScreenFrames()
+    let blank = try syntheticLivePage(width: w, height: h, page: .blank, titles: titles)
+    var snapshot = try frames.jpeg(blank, limit: w)
+    var video = try await probe.keyframe(encoder, blank)
     client.setScreen(true)
-    client.sendVideo(blank, keyFrame: true)
+    client.sendVideo(video, keyFrame: true)
     try await probe.wait("等待初始合成画面发出超时。") { probe.firstSent }
     try await probe.settle()
     probe.prompted = true
-    client.sendText("请用 desktop 的 open_url 打开 https://arxiv.org/ 一次，随后看新画面，原样念出 Sample title 下的两个英文单词。不要翻译，不要重复操作。")
-    try await probe.wait("未收到预期的打开网页请求。", refresh: { client.sendVideo(blank, keyFrame: true) }) { probe.call != nil }
-    guard let call = probe.call else { throw ScreenFailure("缺少模拟调用。") }
-    // The answer first appears here and is carried only by the video.
-    let page = try syntheticLivePage(width: w, height: h, title: first + " " + last)
-    let fresh = try await probe.keyframe(encoder, page)
-    client.sendVideo(fresh, keyFrame: true) { probe.updated = true }
-    try await probe.wait("等待更新后的合成画面发出超时。") { probe.updated }
-    try await probe.settle()
-    client.sendToolResult(callID: call, output: "已切换到模拟页面。请查看最新画面并根据页面内容回答。")
-    let refresh = { client.sendVideo(fresh, keyFrame: true) }
-    try await probe.wait("未收到预期的工具回执。", refresh: refresh) { probe.continued }
-    try await probe.wait("未能从最终回复中核实合成页面标题。", refresh: refresh) { probe.matched }
-    print("PASS MOSS-Live → desktop.open_url → synthetic H.264 update → verified title")
+    client.sendText(request)
+    let refresh = { client.sendVideo(video, keyFrame: true) }
+    while !probe.matched {
+        try await probe.wait(probe.page.missingResult, refresh: refresh) { probe.call != nil || probe.matched }
+        guard let call = probe.call else { break }
+        probe.call = nil
+        let action = call.args["action"] as? String
+        if action == "wait" {
+            guard probe.waits < 3 else { throw ScreenFailure("等待页面加载次数超限。") }
+            probe.waits += 1
+        } else if action == "finish" {
+            guard probe.page == .bottom else { throw ScreenFailure(probe.page.missingResult) }
+            probe.finished = true
+        }
+
+        let before = probe.page
+        _ = try turn.begin(call.id)
+        let output: String
+        do {
+            output = try await turn.step(call.args, snapshot: { snapshot }, perform: { action, _ in
+                try probe.simulate(action, arguments: call.args)
+            }, refresh: { milliseconds in
+                try await Task.sleep(for: .milliseconds(milliseconds))
+                if probe.page != before {
+                    // Random titles reach MOSS only as pixels. The JPEG stays local.
+                    let page = try syntheticLivePage(width: w, height: h, page: probe.page, titles: titles)
+                    snapshot = try frames.jpeg(page, limit: w)
+                    video = try await probe.keyframe(encoder, page)
+                }
+                var sent = false
+                client.sendVideo(video, keyFrame: true) { sent = true }
+                try await probe.wait("等待操作后的合成画面发出超时。") { sent }
+                try await probe.settle()
+                return ScreenFingerprint(snapshot)
+            }, status: { _ in })
+        } catch let error as ScreenFailure { throw error }
+        catch { throw ScreenFailure("桌面调用未通过校验，测试已停止。") }
+        guard probe.page != before || action == "wait" || action == "finish" else {
+            throw ScreenFailure("收到重复或未执行的桌面操作。")
+        }
+        probe.submitted = call.id
+        client.sendToolResult(callID: call.id, output: output)
+        try await probe.wait("未收到预期的工具回执。", refresh: refresh) { turn.pendingCall == nil }
+    }
+    print("PASS MOSS-Live → desktop.open_url → desktop.scroll → verified three titles across H.264 frames")
 }

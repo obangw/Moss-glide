@@ -71,7 +71,11 @@ final class Session: ObservableObject {
     private var loadedNorthKey = false
     var loadNorthKey: () -> String = NorthCredential.load
     @Published private(set) var desktopAvailable = false
-    private var direct: MossDirect?
+    private var direct: MossDirect? {
+        didSet {
+            if oldValue != nil, direct == nil, !busy { activity("") }
+        }
+    }
     private var pendingFrame: UUID?
     private var deliveredFrame: ScreenFingerprint?
     var receiptTimeout: TimeInterval = 15
@@ -110,7 +114,7 @@ final class Session: ObservableObject {
 
     func activity(_ line: String) { currentActivity = line }
 
-    // Speech transcripts are used for turn detection and stop commands only.
+    // Speech text only drives turn detection, local lookup intent and stop commands.
     // They are never copied into the draft, the visible transcript or the overlay.
     func receiveTranscript(user:Bool, id:String, content:String, final:Bool) {
         guard mode == .live else { return }
@@ -135,7 +139,7 @@ final class Session: ObservableObject {
         if Self.isStopCommand(content) {
             interrupt()
         } else if pendingVoiceTurn == id {
-            beginInput()
+            beginInput(content,voice:true)
         }
     }
 
@@ -197,9 +201,10 @@ final class Session: ObservableObject {
     var connectionTitle: String {
         if mode == .demo { return "离线练习" }
         if mode == .connecting { return "正在连接" }
+        if review != nil { return "等待确认" }
+        if !currentActivity.isEmpty { return currentActivity }
         if busy { return "执行中" }
         if paused { return "控制已暂停" }
-        if review != nil { return "等待确认" }
         if speaking { return "正在回答" }
         return mic && !muted ? "正在聆听" : "文字会话"
     }
@@ -292,15 +297,28 @@ final class Session: ObservableObject {
             guard let self, self.generation == epoch else { return }
             self.desktopAvailable = enabled
         }
-        client.onDesktopReplyEnded = { [weak self] in
-            guard let self, self.generation == epoch, self.direct?.pendingCall == nil else { return }
+        client.onDesktopReplyEnded = { [weak self] completed, answer in
+            guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return }
+            self.watchdog?.cancel()
+            do {
+                if completed, self.mode == .live, self.hasUserInput, !self.paused, self.control,
+                   self.sharing, self.screenPhase == .sent, self.desktopAvailable,
+                   let prompt = try turn.recovery(after:answer) {
+                    self.log("还有未完成的本机步骤，已请求 MOSS 核对屏幕并继续。", .system)
+                    self.awaitDecision(turn)
+                    self.socket?.requestDesktopDecision(prompt)
+                    return
+                }
+            } catch { self.log(error.localizedDescription, .system) }
             self.direct = nil
         }
         client.onToolContinued = { [weak self] id in
             guard let self, self.generation == epoch else { return }
-            guard self.direct?.pendingCall == id else { return }
+            guard let turn = self.direct, turn.pendingCall == id else { return }
             self.watchdog?.cancel()
-            self.direct?.received(id)
+            turn.received(id)
+            if turn.finished { self.direct = nil }
+            else { self.awaitDecision(turn) }
         }
         client.onToolCancelled = { [weak self, weak client] id in
             guard let self, self.generation == epoch else { return }
@@ -663,20 +681,36 @@ final class Session: ObservableObject {
         log(paused ? "桌面控制已暂停" : "桌面控制已恢复", .system)
     }
 
+    private func awaitDecision(_ turn: MossDirect) {
+        activity(turn.steps == 0 ? "等待本机查询" : "第\(turn.steps)步 · 等续答")
+        watchdog?.cancel()
+        let limit = min(receiptTimeout,turn.remaining)
+        watchdog = Task { [weak self,weak turn] in
+            try? await Task.sleep(for:.seconds(limit))
+            guard !Task.isCancelled, let self, let turn, self.direct === turn,
+                  turn.pendingCall == nil else { return }
+            self.cancelDirect()
+            self.log("未收到 MOSS 下一步动作或最终答复，已停止本机任务。", .system)
+        }
+    }
+
     private func cancelDirect() {
+        if direct != nil { watchdog?.cancel() }
         socket?.invalidateDesktopReply()
         if let call = direct?.pendingCall { socket?.cancelTool(callID:call) }
         direct = nil
     }
 
-    private func beginInput() {
+    private func beginInput(_ content: String = "", voice: Bool = false) {
         pendingVoiceTurn = nil
         guard !paused else { return }
         inputTurn &+= 1
         hasUserInput = true
         if route == .moss && screen && control {
-            cancelDirect()
-            direct = MossDirect()
+            // The first voice fragment already retired the previous turn.
+            // Its response.created may be in flight when the final text arrives.
+            if !voice { cancelDirect() }
+            direct = MossDirect(request:content)
         }
     }
 
@@ -764,7 +798,7 @@ final class Session: ObservableObject {
                 log("桌面任务已停止。", .system)
                 return
             }
-            beginInput()
+            beginInput(message)
             socket?.sendText(message)
             releaseFocus?()
         }
@@ -887,6 +921,7 @@ final class Session: ObservableObject {
             return
         }
         let remaining: TimeInterval
+        watchdog?.cancel()
         do { remaining = try turn.begin(call) }
         catch {
             direct = nil
@@ -912,6 +947,10 @@ final class Session: ObservableObject {
             guard let self, self.actionSequence == sequence, self.direct === turn else { return }
             let response: String
             do {
+                if let report = args["result"] as? String,
+                   [self.key,self.northKey].compactMap({ try? MossAccess.token($0) }).contains(where:report.contains) {
+                    throw MossDirect.Halt("拒绝回传包含 API 密钥的报告。")
+                }
                 response = try await turn.step(args, snapshot: {
                     try await self.directSnapshot(call)
                 }, perform: { action, before in
@@ -934,6 +973,7 @@ final class Session: ObservableObject {
             guard !Task.isCancelled, self.actionSequence == sequence, self.currentCall == call else { return }
             self.clearExecution()
             if self.direct === turn {
+                self.activity("第\(turn.steps)步 · 等回执")
                 // No more actions until the server acknowledges this exact result.
                 let limit = min(self.receiptTimeout, turn.remaining)
                 self.watchdog = Task { [weak self, weak turn] in
@@ -969,7 +1009,13 @@ final class Session: ObservableObject {
         capture?.requestActionFrame(id)
         for _ in 0..<100 {
             try checkTask(call)
-            if let deliveredFrame { return deliveredFrame }
+            if let deliveredFrame {
+                // Leave one requested sampling period for MOSS to observe the
+                // new keyframe. A socket write alone isn't a decode receipt.
+                try await Task.sleep(for:.milliseconds(MossClient.videoSampleMilliseconds + 100))
+                try checkTask(call)
+                return deliveredFrame
+            }
             try await Task.sleep(for:.milliseconds(25))
         }
         throw MossDirect.Halt("操作后的画面未能及时发出，请检查共享状态。")

@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class MossClient {
     typealias JSON = [String: Any]
+    static let videoSampleMilliseconds = 500
     private(set) var rejection: MossAccess.Handshake?
     var onReady: ((MossVideoConfig?) -> Void)?
     var onAudio: ((Data, @escaping () -> Void) -> Void)?
@@ -17,7 +18,7 @@ final class MossClient {
     var onToolCancelled: ((_ callID: String) -> Void)?
     var onToolsReady: ((_ registered: Bool) -> Void)?
     var onToolContinued: ((_ callID: String) -> Void)?
-    var onDesktopReplyEnded: (() -> Void)?
+    var onDesktopReplyEnded: ((_ completed: Bool, _ answer: String) -> Void)?
     var onError: ((String) -> Void)?
     var onWarning: ((String) -> Void)?
 
@@ -53,6 +54,12 @@ final class MossClient {
         var done = false
         init(turn: String) { self.turn = turn }
     }
+    private struct DesktopReply {
+        let run: String
+        var eligible: Bool
+        var called = false
+        var answer = ""
+    }
     private struct State {
         var phase = Phase.idle
         var settings = JSON()
@@ -61,7 +68,10 @@ final class MossClient {
         var requestedTool: String?
         var desktopResponses = Set<String>()
         var desktopEvent: String?
-        var desktopReply: (run: String, eligible: Bool, called: Bool)?
+        var desktopReply: DesktopReply?
+        var desktopAction: (call: String, response: String?)?
+        var sameRunReady = false
+        var directControl = false
         var calls = [String: CallState]()
         var taskByCall = [String: ToolTask]()
         var taskHeads = [String: TaskHead]()
@@ -98,9 +108,15 @@ final class MossClient {
         let request = MossAccess.request(.realtime, token: key)
         state.phase = .attaching
         state.requestedTool = tools.first?["name"] as? String
-        let role = state.requestedTool == "north_cua"
-            ? "你是 OpenGlide，负责与用户对话并调度 Mac 桌面任务。用户需要操作电脑或查找最新信息时，整合上下文，把完整目标交给 north_cua。只依据真实工具结果报告任务进展或完成情况。"
-            : "你是 OpenGlide，用户的 Mac 桌面协作助手。按当前可用工具与用户设置提供帮助，无法执行的操作要如实说明。"
+        state.directControl = state.requestedTool == "desktop" && tools.first?["read_only"] as? Bool == false
+        let role: String
+        if state.requestedTool == "north_cua" {
+            role = "你是 OpenGlide，所有查询和操作只交给本机 north_cua，禁止内置搜索和云端浏览。只依据真实工具结果汇报。"
+        } else if state.directControl {
+            role = "你是 OpenGlide，用户的 Mac 桌面协作助手。" + MossDirect.localOnly
+        } else {
+            role = "你是 OpenGlide。仅按当前可用工具与用户设置提供帮助，不用云端搜索替代桌面操作。"
+        }
         state.settings = ["reply_language": "zh", "instructions": instructions, "tools": tools,
                           "persona": ["name": "OpenGlide", "prompt": role]]
         let connection = makeTransport(request)
@@ -276,7 +292,20 @@ final class MossClient {
         onToolCancelled?(id)
     }
 
+    /// Separate from a call_ids continuation. The API requires exactly one of
+    /// instructions, speech and call_ids per response.create.
+    func requestDesktopDecision(_ instructions: String) {
+        guard state.directControl, state.phase == .live, state.screen == .streaming,
+              state.activeTools.contains("desktop") else { return }
+        let event = "check-" + UUID().uuidString
+        state.desktopEvent = event
+        send(["action":"response.create","event_id":event,
+              "response":["instructions":instructions,"interrupt":false] as JSON])
+    }
+
     func invalidateDesktopReply() {
+        state.sameRunReady = false
+        state.desktopAction = nil
         state.desktopEvent = nil
         state.desktopReply?.eligible = false
     }
@@ -303,7 +332,7 @@ final class MossClient {
         } else {
             state.settings = ["reply_language": "zh", "tools": [JSON](),
                               "persona": ["name": "OpenGlide", "prompt": "你是 OpenGlide，桌面协作助手。"],
-                              "instructions": "本会话没有电脑操作工具。可以讲解屏幕和回答问题，不可声称已经执行动作或检索资料。"]
+                              "instructions": "本会话没有电脑操作工具。可以讲解屏幕和回答问题，禁止使用内置联网搜索或云端浏览，不可声称已经执行动作或检索资料。"]
         }
         send(["action": "session.update", "session": state.settings])
         return true
@@ -375,7 +404,7 @@ final class MossClient {
             send(["action": "media.mode", "binary_protocol": "tagged-v1"])
             send(["action": "media.configure", "profile": "standard", "playback": "client",
                   "video": ["stream": MossVideoConfig.request.settings, "max_long_side": 960,
-                            "interval_ms": 500, "jpeg_quality": 0.85] as JSON])
+                            "interval_ms": Self.videoSampleMilliseconds, "jpeg_quality": 0.85] as JSON])
         case "media.configured":
             guard state.phase == .negotiating || state.phase == .retryVideo || state.phase == .audioFallback else { return }
             if let error = MossVideoConfig.configurationError(data) {
@@ -451,10 +480,13 @@ final class MossClient {
                 // A late reply to an old text message or tool continuation must
                 // not inherit the newest user's permission to act.
                 let event = data["client_event_id"] as? String
-                state.desktopReply = (run, event == nil || event == state.desktopEvent, false)
+                if state.desktopReply?.run != run {
+                    state.sameRunReady = false
+                    state.desktopReply = DesktopReply(run:run, eligible:event == nil || event == state.desktopEvent)
+                }
             }
         case "output.transcript.updated", "output.transcript.done", "response.interrupted":
-            if action == "response.interrupted" { finishDesktopReply(run) }
+            if action == "response.interrupted" { finishDesktopReply(run,completed:false) }
             if action == "response.interrupted", let run, let turn, state.playback[run] != nil {
                 stop(run, turn: turn)
             }
@@ -462,6 +494,7 @@ final class MossClient {
             let id = run ?? turn ?? state.outputID
             let final = !action.hasSuffix(".updated")
             state.outputID = final ? UUID().uuidString : id
+            if id == state.desktopReply?.run { state.desktopReply?.answer = String(text.prefix(600)) }
             onTranscript?(false, "out-" + id, text, final)
         case "response.audio.started", "response.audio.context", "response.audio.done":
             guard let run, let turn, !state.stopped.contains(run) else { return }
@@ -476,7 +509,7 @@ final class MossClient {
         case "response.audio.stop":
             if let run, let turn { stop(run, turn: turn) }
         case "response.ended":
-            finishDesktopReply(run)
+            finishDesktopReply(run,completed:(data["status"] as? String ?? "completed") == "completed")
             if data["status"] as? String == "failed" { onWarning?("模型未能完成本轮回复。") }
         case "response.function_call_arguments.done":
             handleCall(data)
@@ -504,10 +537,15 @@ final class MossClient {
         }
     }
 
-    private func finishDesktopReply(_ run: String?) {
+    private func finishDesktopReply(_ run: String?, completed: Bool) {
         guard let reply = state.desktopReply, reply.run == run, reply.eligible else { return }
         state.desktopReply?.eligible = false
-        if !reply.called { onDesktopReplyEnded?() }
+        // An async effect can close its spoken turn while the tool is still
+        // running. Only consume a spoken answer from *after* its receipt.
+        if !reply.called || (state.sameRunReady && !reply.answer.isEmpty) {
+            onDesktopReplyEnded?(completed,reply.answer)
+        }
+        state.sameRunReady = false
     }
 
     private static func cancellationReason(_ data: JSON) -> String {
@@ -567,15 +605,29 @@ final class MossClient {
             sendToolResult(callID: id, output: "调用失败，工具不可用或参数无效。", continueConversation:false)
             return
         }
-        // Only the first action in a reply can be grounded in the current
-        // screen. Further actions need the next observation and tool receipt.
+        // One action per observation, not per spoken run. The service may
+        // continue a synchronous call without announcing a new response.
         if name == "desktop" {
+            if state.directControl, let previous = state.desktopAction, let status = state.calls[previous.call] {
+                switch status {
+                case .received, .submitted(continueConversation:true):
+                    sendToolResult(callID:id,output:"上一操作仍在等待回执，未执行。",continueConversation:false)
+                    return
+                default: break
+                }
+            }
             let response = item["response_id"] as? String ?? responseID
-            let duplicate = response.map { !$0.isEmpty && !state.desktopResponses.insert($0).inserted } ?? false
-            guard !duplicate, state.desktopReply?.eligible != false, state.desktopReply?.called != true else {
-                sendToolResult(callID:id, output:"旧回复或同一回复中的额外动作，未执行。", continueConversation:false)
+            let reused = response.map { !$0.isEmpty && state.desktopResponses.contains($0) } ?? false
+            let current = state.sameRunReady && response == state.desktopAction?.response
+            guard state.desktopReply?.eligible != false,
+                  state.desktopReply?.called != true || state.sameRunReady,
+                  !reused || current else {
+                sendToolResult(callID:id, output:"旧回复或未收到操作回执，未执行。", continueConversation:false)
                 return
             }
+            if let response, !response.isEmpty { state.desktopResponses.insert(response) }
+            state.sameRunReady = false
+            state.desktopAction = (id,response)
             state.desktopReply?.called = true
         }
         onTool(id, name, args)
@@ -589,6 +641,10 @@ final class MossClient {
                   case let .submitted(continueConversation)? = state.calls[id] else { return }
             state.calls[id] = .confirmed
             guard continueConversation else { return }
+            if state.directControl, state.desktopAction?.call == id {
+                state.sameRunReady = true
+                state.desktopReply?.answer = ""
+            }
             onToolContinued?(id)
             var request: JSON = ["action": "response.create", "response": ["call_ids": [id]]]
             if state.activeTools.contains("desktop") {
@@ -603,9 +659,12 @@ final class MossClient {
             textTimeout?.cancel()
             textTimeout = nil
             // User content belongs only in role=user, never in privileged instructions.
-            let instruction = state.activeTools.contains("north_cua")
-                ? "请按会话规则处理用户刚刚发来的文字消息。查找最新信息、打开网页或操作应用时，整合前几轮已明确的条件，立即调用 north_cua 并传入完整目标。闲聊直接回答。"
-                : "请按会话规则处理用户刚刚发来的文字消息。"
+            var instruction = "请按会话规则处理用户刚刚发来的文字消息。"
+            if state.activeTools.contains("north_cua") {
+                instruction += "查询或操作时整合已有上下文，立即调用 north_cua 并传入完整目标。禁止内置联网搜索或云端代办。闲聊直接回答。"
+            } else if state.directControl && state.activeTools.contains("desktop") {
+                instruction += MossDirect.localOnly + "查询先用 open_url 打开本机网页，逐步调用 desktop 直到目标完成或遇阻。闲聊直接回答。"
+            }
             let response: JSON = ["instructions": instruction, "interrupt": true]
             send(["action": "response.create", "event_id": "reply-" + id, "response": response])
             submitNextText()

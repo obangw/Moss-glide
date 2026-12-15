@@ -4,7 +4,7 @@
 
 Moss Glide is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.4.0 defaults to MOSS 直控 (MOSS direct control).** One MOSS API key covers conversation and desktop control. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) uses the live video of your main display to choose one action at a time. You can also select **NorthCUA 级联 (NorthCUA cascade)** to have NorthCUA-Pro plan the steps. The Swift client checks and executes actions on your Mac in both modes.
+**The OpenGlide 0.4.1 preview defaults to MOSS 直控 (MOSS direct control).** One MOSS API key covers conversation and desktop control. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) uses the live video of your main display to choose one action at a time. You can also select **NorthCUA 级联 (NorthCUA cascade)** to have NorthCUA-Pro plan the steps. The Swift client checks and executes actions on your Mac in both modes.
 
 ![Moss Glide desktop assistant](Resources/Summit.png)
 
@@ -125,7 +125,7 @@ The transparent overlay lets clicks pass through and leaves keyboard focus with 
 | Speech bubble | Expand the panel to see typed messages, replies, system notices, and the local screen preview while sharing. |
 | Gear → **自动执行桌面操作** | Turn this off to require **允许一次 (Allow once)** for each control action. Requests expire after 30 seconds. Highlighting a location needs no approval. |
 
-The client uses speech transcripts to distinguish turns and recognize stop commands. Your spoken words stay out of the input field, overlay, and expanded history. Ending a session clears its local history.
+The client uses speech transcripts to distinguish turns and recognize lookup, scrolling and stop requests. Your spoken words stay out of the input field, overlay, and expanded history. Ending a session clears its local history.
 
 The app cannot undo input events already sent to macOS. Changing the display layout during sharing ends the session. Check the main display before reconnecting.
 
@@ -135,9 +135,19 @@ MOSS handles the conversation in both modes. For a desktop task, OpenGlide valid
 
 ### MOSS 直控 · Direct control
 
+OpenGlide prompts MOSS to use the local `desktop` tool for desktop actions and web lookups. Even if you give no URL, MOSS should search in your Mac’s browser. We haven’t verified a public API setting that disables MOSS’s hosted search.
+
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
-2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish before returning a short tool result. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
-3. Once MOSS acknowledges the tool result, OpenGlide requests a continuation using the matching `call_id`. MOSS can request another action or report its findings. OpenGlide limits each user instruction to **24 tool decisions and 110 seconds**. Direct-control tasks make no requests to NorthGate.
+2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It allows about 600 ms for video sampling before returning the tool result. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
+3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
+
+If MOSS skips the browser for a clear lookup request or stops midway through a task, OpenGlide can ask it to resume **up to twice per user instruction**. It skips recovery after an explicit cancellation or refusal. The entire task, including recovery, stays within **24 tool decisions and 110 seconds**. Direct-control tasks make no requests to NorthGate.
+
+To check [issue #3](https://github.com/obangw/moss-glide/issues/3) manually, wait for **共享 · 直控** and send the request below once. Watch for arXiv to open in your browser and scroll without a follow-up instruction. Compare the reported titles with the page before and after scrolling.
+
+> 查一下 arXiv 最新论文，读出前两篇标题，往下滚一屏，再读出新出现的标题。
+>
+> Look up the latest papers on arXiv, read the first two titles, scroll down one screen, then read the newly visible titles.
 
 ### NorthCUA 级联 · Cascade
 
@@ -162,7 +172,7 @@ The client uses `CGPreflightScreenCaptureAccess` and `CGRequestScreenCaptureAcce
 
 | Recipient | Data sent |
 | --- | --- |
-| MOSS · `api.mosi.cn` | The encrypted WebSocket carries typed text, enabled microphone audio, and tool results. **While video is active, MOSS receives continuous H.264 video even between tasks.** In direct control, the desktop data consists of that video and short action results. In cascade mode MOSS receives the NorthCUA result, which may include page content. **仅 CUA 截图** indicates that live video to MOSS has stopped. |
+| MOSS · `api.mosi.cn` | The encrypted WebSocket carries typed text, enabled microphone audio, and tool results. **While video is active, MOSS receives continuous H.264 video even between tasks.** In direct control, desktop data includes that video, action results and task reports that may include page content. In cascade mode MOSS receives the NorthCUA result, which may include page content. **仅 CUA 截图** indicates that live video to MOSS has stopped. |
 | NorthGate · `northgate.xiaobei.top` | **NorthCUA 级联** sends one request to `/v1/chat/completions` per decision. It includes the goal, local date and time, time zone, one main-display JPEG, up to 10 recent step records, and up to 3,000 characters of earlier page notes. Records may include draft answers. NorthCUA receives no microphone stream or continuous video. The optional pointing test sends a synthetic image. |
 | Websites | Browser requests use your current browser settings and sign-in state. Your browser may retain browsing history. |
 
@@ -184,7 +194,7 @@ Run commands from the repository root. `make test` uses synthetic data and mock 
 | `make check-audio` | Runs the default tests plus VoiceProcessingIO format and initialization checks. Requires audio hardware. Recording and playback stay off. |
 | `./Scripts/test.sh .build --test-own-window` | On macOS 14.4 or later, shows and captures only a red-and-blue test window. Checks JPEG output, action keyframes and their matching screen fingerprints, idle refresh, and stopping capture. Runs offline. |
 | `.build/OpenGlide.app/Contents/MacOS/OpenGlide --test-north` | Sends the generated dot image to NorthCUA using the environment or Keychain credential. |
-| `./Scripts/test.sh .build --moss-direct-integration` | Uses `MOSS_API_KEY` for one live MOSS session. Simulates opening a URL and checks whether MOSS can read a random two-word title from the updated H.264 video. |
+| `./Scripts/test.sh .build --moss-direct-integration` | Uses `MOSS_API_KEY` for one live session with a natural-language arXiv query and synthetic H.264 pages. MOSS must request a URL through `desktop`, then scroll and include titles from both views in its final reply. The test allows up to three waits and an optional `finish`. |
 | `./Scripts/test.sh .build --north-integration` | Uses two synthetic pages to test opening a URL and reading a title. Makes up to two NorthCUA requests. |
 | `./Scripts/test.sh .build --north-multistep` | Tests opening a page, scrolling, and combining titles across three synthetic frames. Makes up to five NorthCUA requests. |
 

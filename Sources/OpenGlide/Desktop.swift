@@ -58,10 +58,9 @@ struct DesktopAction {
         上网优先用 open_url 及完整公网 https:// 网址 url。enter 只用于浏览器的地址或单行搜索框。
         """
 
-    static func parameters(pointOnly: Bool = false, allowWait: Bool = false,
+    static func parameters(pointOnly: Bool = false, extraActions: [String] = [],
                            extraFields: [String: Any] = [:]) -> [String: Any] {
-        var choices = Kind.allCases.map(\.rawValue)
-        if allowWait { choices.append("wait") }
+        let choices = Kind.allCases.map(\.rawValue) + extraActions
         var fields: [String: Any] = [
             "action": ["type": "string", "enum": pointOnly ? ["point"] : choices] as [String: Any],
             "x": coordinate, "y": coordinate
