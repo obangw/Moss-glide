@@ -58,7 +58,26 @@ final class Session: ObservableObject {
     }
     @Published var northKey = ""
     @Published var northStatus = ""
-    @Published var northAvailable = false
+    @Published var route: DesktopRoute = .moss {
+        didSet {
+            guard route != oldValue else { return }
+            error = ""
+            if route == .north, !loadedNorthKey {
+                loadedNorthKey = true
+                if northKey.isEmpty { northKey = loadNorthKey() }
+            }
+        }
+    }
+    private var loadedNorthKey = false
+    var loadNorthKey: () -> String = NorthCredential.load
+    @Published private(set) var desktopAvailable = false
+    private var direct: MossDirect?
+    private var pendingFrame: UUID?
+    private var deliveredFrame: ScreenFingerprint?
+    var receiptTimeout: TimeInterval = 15
+    #if TESTING
+    var requestFrameOverride: ((UUID) -> Void)?
+    #endif
     @Published var mic = true
     @Published var screen = true { didSet { if !screen { control = false } } }
     @Published var control = true
@@ -71,6 +90,7 @@ final class Session: ObservableObject {
     private var watchdog: Task<Void, Never>?
     private var overlayAnswer = ""
     private var voiceTurns = Set<String>()
+    private var pendingVoiceTurn: String?
     private var inputTurn: UInt64 = 0
     private var dispatchedTurn: UInt64?
     private var activeTask: (id: String?, revision: Int, progress: NorthProgress)?
@@ -100,13 +120,22 @@ final class Session: ObservableObject {
         }
         guard !content.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
         if voiceTurns.insert(id).inserted {
-            inputTurn &+= 1
-            hasUserInput = true
+            if route == .moss && control && screen {
+                // A partial transcript can interrupt a task, but can't authorize one.
+                cancelDirect()
+                hasUserInput = false
+                pendingVoiceTurn = paused ? nil : id
+            } else {
+                beginInput()
+            }
             overlayAnswer = ""
             updateOverlay()
         }
-        if final && Self.isStopCommand(content) {
-            if busy { interrupt() } else { hasUserInput = false }
+        guard final else { return }
+        if Self.isStopCommand(content) {
+            interrupt()
+        } else if pendingVoiceTurn == id {
+            beginInput()
         }
     }
 
@@ -162,7 +191,7 @@ final class Session: ObservableObject {
     var isReady: Bool { mode == .live || mode == .demo }
     var privacy: String {
         let sources = (mic ? ["麦克风"] : []) + (screen ? ["主屏画面"] : []) + ["对话"]
-        if screen && control { return "MOSS 接收" + sources.joined(separator:"、") + "。任务期间 NorthCUA 接收目标、步骤和主屏截图。" }
+        if screen && control && route == .north { return "MOSS 接收" + sources.joined(separator:"、") + "。任务期间 NorthCUA 接收目标、步骤和主屏截图。" }
         return "开始后，" + sources.joined(separator: "、") + "会发送至 MOSS 云端。"
     }
     var connectionTitle: String {
@@ -204,6 +233,8 @@ final class Session: ObservableObject {
         log("试试下方的指令，或输入“添加带上相机”。所有操作只影响这张清单。", .moss)
     }
 
+    var needsNorthKey: Bool { screen && control && route == .north }
+
     func start() {
         guard mode == .home else { return }
         cancelScreenTest()
@@ -211,7 +242,7 @@ final class Session: ObservableObject {
         let token: String
         do { token = try MossAccess.token(key) }
         catch { self.error = error.localizedDescription; return }
-        if control && screen && (try? MossAccess.token(northKey)) == nil {
+        if needsNorthKey && (try? MossAccess.token(northKey)) == nil {
             error = "请点右上角设置，填写 NorthCUA 密钥，或关闭桌面控制后使用对话。"
             return
         }
@@ -256,18 +287,45 @@ final class Session: ObservableObject {
     func bindDesktop(_ client: MossClient) {
         let epoch = generation
         socket = client
-        northAvailable = screen && control
+        desktopAvailable = false
         client.onToolsReady = { [weak self] enabled in
             guard let self, self.generation == epoch else { return }
-            self.northAvailable = enabled
+            self.desktopAvailable = enabled
+        }
+        client.onDesktopReplyEnded = { [weak self] in
+            guard let self, self.generation == epoch, self.direct?.pendingCall == nil else { return }
+            self.direct = nil
+        }
+        client.onToolContinued = { [weak self] id in
+            guard let self, self.generation == epoch else { return }
+            guard self.direct?.pendingCall == id else { return }
+            self.watchdog?.cancel()
+            self.direct?.received(id)
         }
         client.onToolCancelled = { [weak self, weak client] id in
-            guard let self, self.generation == epoch, self.currentCall == id else { return }
+            guard let self, self.generation == epoch else { return }
             let reason = client?.cancellationReason(for:id)
+            if self.direct?.pendingCall == id {
+                self.watchdog?.cancel()
+                if reason == "superseded" { self.direct?.received(id) }
+                else { self.direct = nil }
+            }
+            guard self.currentCall == id else { return }
             self.clearExecution(keepForRevision:reason == "superseded")
             if reason != "superseded" {
                 self.log(reason == "timeout" ? "MOSS 等待超时，已停止后续操作。" : "桌面任务已停止。", .system)
             }
+        }
+        client.onFirstScreenFrameSent = { [weak self] in
+            guard let self, self.generation == epoch, self.sharing, self.screenPhase == .sending else { return }
+            self.frameTimeout?.cancel()
+            self.screenPhase = .sent
+            self.status = ""
+        }
+        client.onScreenRejected = { [weak self] reason in
+            guard let self, self.generation == epoch, self.sharing else { return }
+            let token = (try? MossAccess.token(self.key)) ?? self.key
+            self.videoFailed(reason.replacingOccurrences(of:token,with:"••••"))
         }
         client.onTool = { [weak self] call, name, args in
             guard let self, self.generation == epoch else { return }
@@ -290,23 +348,13 @@ final class Session: ObservableObject {
             self.onState?()
             self.socket?.setMic(self.mic)
             if self.screen { self.startScreen() }
-            if self.control, !DesktopAction.isTrusted {
+            if self.control, self.desktopAvailable, !DesktopAction.isTrusted {
                 self.log("鼠标和键盘需要系统辅助功能权限，可在使用指南中开启。", .system)
             }
         }
         client.onTranscript = { [weak self] user, id, content, final in
             guard let self, self.generation == epoch else { return }
             self.receiveTranscript(user:user,id:id,content:content,final:final)
-        }
-        client.onFirstScreenFrameSent = { [weak self] in
-            guard let self, self.generation == epoch, self.sharing, self.screenPhase == .sending else { return }
-            self.frameTimeout?.cancel()
-            self.screenPhase = .sent
-            self.status = ""
-        }
-        client.onScreenRejected = { [weak self] reason in
-            guard let self, self.generation == epoch, self.sharing else { return }
-            self.videoFailed(reason.replacingOccurrences(of:token,with:"••••"))
         }
         client.onAudio = { [weak self] data, ack in
             guard let self, self.generation == epoch else { return }
@@ -343,18 +391,8 @@ final class Session: ObservableObject {
             guard !Task.isCancelled, let self, self.generation == epoch, self.mode == .connecting else { return }
             self.stop(reason: "连接超时，请检查网络和 MOSS API Key。")
         }
-        var rules = screen && control ? NorthCUA.instructions :
-            "你是 OpenGlide，Mac 上的语音助手。简短中文回答。没有桌面控制权限，不可承诺执行任务。"
-        if screen && control && automatic { rules += "在支持范围内直接派发任务，无需逐次确认。" }
-        var tools = screen && control ? [NorthCUA.tool] : DesktopAction.tools
-        if screen && !control, var parameters = tools.first?["parameters"] as? [String:Any],
-           var properties = parameters["properties"] as? [String:Any] {
-            properties["action"] = ["type":"string", "enum":["point"]]
-            parameters["properties"] = properties.filter { ["action","x","y"].contains($0.key) }
-            tools[0]["parameters"] = parameters
-            tools[0]["description"] = "仅在用户要求时圈出主屏上的位置，左上角为原点，横纵轴各归一化到 0 至 1000。"
-        }
-        client.connect(apiKey: token, instructions: rules, tools: screen ? tools : [])
+        let setup = desktopConfiguration
+        client.connect(apiKey:token, instructions:setup.instructions, tools:setup.tools)
     }
 
     var screenStarting: Bool { screenPhase == .waitingForAccess || screenPhase == .starting }
@@ -368,13 +406,14 @@ final class Session: ObservableObject {
         case .local: return paused ? "控制暂停" : "仅 CUA 截图"
         case .sent:
             if paused { return "控制暂停" }
-            return control && northAvailable ? "共享 · 可操作" : "共享 · 只读"
+            guard control && desktopAvailable else { return "共享 · 只读" }
+            return route == .moss ? "共享 · 直控" : "共享 · 级联"
         }
     }
 
     private func startScreen() {
         guard mode == .live, capture == nil, screen else { return }
-        guard config != nil || (control && northAvailable) else {
+        guard config != nil || (needsNorthKey && desktopAvailable) else {
             screenFailed("MOSS 未提供视频通道，本次无法共享主屏。")
             return
         }
@@ -403,6 +442,10 @@ final class Session: ObservableObject {
             guard let self, self.captureID == id, self.mode == .live, self.sharing else { return }
             self.socket?.sendVideo(data, keyFrame:keyframe)
         }
+        source.onActionFrame = { [weak self] frameID, data, fingerprint in
+            guard let self, self.captureID == id else { return }
+            self.sendActionFrame(frameID,data,fingerprint)
+        }
         source.onPreview = { [weak self] data in
             guard let self, self.captureID == id, self.mode == .live else { return }
             self.preview = NSImage(data:data)
@@ -424,20 +467,18 @@ final class Session: ObservableObject {
                 self.screenStartupTimeout?.cancel()
                 self.sharing = true
                 if video {
-                    self.screenPhase = .sending
-                    self.status = "已取得主屏，正在向 MOSS 发送首帧…"
+                    self.startVideoTransfer()
                     self.frameTimeout = Task { [weak self] in
                         try? await Task.sleep(for:.seconds(6))
                         guard !Task.isCancelled, let self, self.captureID == id, self.screenPhase == .sending else { return }
                         self.videoFailed("主屏已采集，MOSS 首帧未能按时发出。")
                     }
-                    self.socket?.setScreen(true)
                 } else {
                     self.videoFailed(source.videoIssue.isEmpty ? "MOSS 视频通道不可用。" : source.videoIssue)
                 }
                 guard self.captureID == id else { return }
                 self.onState?()
-                if self.control && !DesktopAction.isTrusted && !self.promptedForAccessibility {
+                if self.control && self.desktopAvailable && !DesktopAction.isTrusted && !self.promptedForAccessibility {
                     self.promptedForAccessibility = true
                     DesktopAction.requestAccessibility()
                 }
@@ -446,6 +487,12 @@ final class Session: ObservableObject {
                 self.screenFailed(error.localizedDescription)
             }
         }
+    }
+
+    func startVideoTransfer() {
+        screenPhase = .sending
+        status = "已取得主屏，正在向 MOSS 发送首帧…"
+        socket?.setScreen(true)
     }
 
     private func armStartupTimeout(_ id:UUID, seconds:Int) {
@@ -458,7 +505,7 @@ final class Session: ObservableObject {
     }
 
     private func videoFailed(_ message:String) {
-        guard sharing, control, northAvailable else { screenFailed(message); return }
+        guard sharing, needsNorthKey, desktopAvailable else { screenFailed(message); return }
         frameTimeout?.cancel()
         capture?.disableVideo()
         socket?.setScreen(false)
@@ -476,6 +523,8 @@ final class Session: ObservableObject {
     }
 
     private func stopScreen() {
+        pendingVoiceTurn = nil
+        cancelDirect()
         captureID = UUID()
         screenTask?.cancel()
         screenStartupTimeout?.cancel()
@@ -614,8 +663,27 @@ final class Session: ObservableObject {
         log(paused ? "桌面控制已暂停" : "桌面控制已恢复", .system)
     }
 
+    private func cancelDirect() {
+        socket?.invalidateDesktopReply()
+        if let call = direct?.pendingCall { socket?.cancelTool(callID:call) }
+        direct = nil
+    }
+
+    private func beginInput() {
+        pendingVoiceTurn = nil
+        guard !paused else { return }
+        inputTurn &+= 1
+        hasUserInput = true
+        if route == .moss && screen && control {
+            cancelDirect()
+            direct = MossDirect()
+        }
+    }
+
     func interrupt() {
+        pendingVoiceTurn = nil
         hasUserInput = false
+        direct = nil
         socket?.interrupt()
         clearExecution()
     }
@@ -629,7 +697,7 @@ final class Session: ObservableObject {
         executing?.cancel()
         review = nil
         mode = .home
-        northAvailable = false
+        desktopAvailable = false
         overlayAnswer = ""
         voiceTurns.removeAll()
         inputTurn = 0
@@ -673,9 +741,10 @@ final class Session: ObservableObject {
     }
 
     func send(_ text: String? = nil) {
-        guard isReady, review == nil else { return }
+        guard isReady else { return }
         let message = (text ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !message.isEmpty else { return }
+        let stopping = mode == .live && Self.isStopCommand(message)
+        guard !message.isEmpty, review == nil || stopping else { return }
         guard message.unicodeScalars.count <= 8000 else { log("每条消息最多 8000 字。", .system); return }
         if text == nil { draft = "" }
         log(message, .user)
@@ -690,9 +759,12 @@ final class Session: ObservableObject {
                 log("已" + title, .moss)
             } else { propose(title, practice: change) }
         } else {
-            if busy && Self.isStopCommand(message) { interrupt(); log("桌面任务已停止。", .system); return }
-            inputTurn &+= 1
-            hasUserInput = true
+            if stopping {
+                interrupt()
+                log("桌面任务已停止。", .system)
+                return
+            }
+            beginInput()
             socket?.sendText(message)
             releaseFocus?()
         }
@@ -715,7 +787,11 @@ final class Session: ObservableObject {
             result(call,"已标出位置")
             return
         }
-        guard name == "north_cua", northAvailable, control, !northKey.isEmpty,
+        if route == .moss && control && name == "desktop" {
+            receiveDirect(call,arguments)
+            return
+        }
+        guard route == .north, name == "north_cua", desktopAvailable, control, !northKey.isEmpty,
               arguments.count == 1, let raw = arguments["goal"] as? String else {
             result(call,"未注册该工具，或缺少任务目标。")
             return
@@ -785,7 +861,7 @@ final class Session: ObservableObject {
                         throw NorthError("看屏后前台应用已变化，本次操作已停止。")
                     }
                     if goal.contains("仅观察当前主屏") { throw NorthError("此任务仅允许观察画面，已拦截桌面操作。") }
-                    return try await self.applyNorth(action, call:call)
+                    return try await self.applyDesktop(action, call:call)
                 }, status: { [weak self] message in
                     if self?.currentCall == call { self?.activity(message) }
                 })
@@ -800,15 +876,117 @@ final class Session: ObservableObject {
         }
     }
 
+    private func receiveDirect(_ call: String, _ args: MossClient.JSON) {
+        guard hasUserInput, let turn = direct, turn.pendingCall == nil else {
+            result(call,"缺少新指令或上一操作仍在等待回执，未执行。",resume:false)
+            return
+        }
+        guard desktopAvailable, sharing, screenPhase == .sent else {
+            direct = nil
+            result(call,"未取得 MOSS 实时视频或桌面工具，已停止。请检查共享状态。")
+            return
+        }
+        let remaining: TimeInterval
+        do { remaining = try turn.begin(call) }
+        catch {
+            direct = nil
+            result(call,error.localizedDescription)
+            return
+        }
+
+        currentCall = call
+        busy = true
+        compact = true
+        releaseFocus?()
+        let observedPID = frontmostPID()
+        actionSequence &+= 1
+        let sequence = actionSequence
+        watchdog = Task { [weak self] in
+            try? await Task.sleep(for:.seconds(remaining))
+            guard !Task.isCancelled, let self, self.actionSequence == sequence, self.currentCall == call else { return }
+            self.direct = nil
+            self.clearExecution()
+            self.result(call,"本次任务已达到 110 秒时限，已停止操作。")
+        }
+        executing = Task { [weak self] in
+            guard let self, self.actionSequence == sequence, self.direct === turn else { return }
+            let response: String
+            do {
+                response = try await turn.step(args, snapshot: {
+                    try await self.directSnapshot(call)
+                }, perform: { action, before in
+                    try self.checkTask(call)
+                    if action.needsAccessibility, observedPID == nil || observedPID != self.frontmostPID() {
+                        throw MossDirect.Halt("看屏后前台应用已变化，未执行。")
+                    }
+                    if let text = action.reviewText,
+                       [self.key,self.northKey].compactMap({ try? MossAccess.token($0) }).contains(where:text.contains) {
+                        throw MossDirect.Halt("拒绝输入包含 API 密钥的内容。")
+                    }
+                    return try await self.applyDesktop(action,call:call,expectedScreen:before)
+                }, refresh: { try await self.refreshScreen(call,after:$0) },
+                   status: { self.activity($0) })
+            } catch {
+                guard !Task.isCancelled, self.actionSequence == sequence else { return }
+                self.direct = nil
+                response = "本次任务已停止。\(error.localizedDescription)"
+            }
+            guard !Task.isCancelled, self.actionSequence == sequence, self.currentCall == call else { return }
+            self.clearExecution()
+            if self.direct === turn {
+                // No more actions until the server acknowledges this exact result.
+                let limit = min(self.receiptTimeout, turn.remaining)
+                self.watchdog = Task { [weak self, weak turn] in
+                    try? await Task.sleep(for:.seconds(limit))
+                    guard !Task.isCancelled, let self, let turn, self.direct === turn,
+                          turn.pendingCall == call else { return }
+                    self.cancelDirect()
+                    self.log("等待 MOSS 操作回执超时，已停止本次任务。", .system)
+                }
+            }
+            self.result(call,response)
+        }
+    }
+
+    /// This special keyframe still goes through the ordinary video transport.
+    /// Only its own write completion can release the pending tool result.
+    func sendActionFrame(_ id: UUID, _ bytes: Data, _ fingerprint: ScreenFingerprint) {
+        guard mode == .live, sharing, screenPhase == .sent else { return }
+        socket?.sendVideo(bytes,keyFrame:true) { [weak self] in
+            if self?.pendingFrame == id { self?.deliveredFrame = fingerprint }
+        }
+    }
+
+    private func refreshScreen(_ call: String, after milliseconds: Int) async throws -> ScreenFingerprint {
+        let frameInterval = 1000 / max(1,config?.fps ?? MossVideoConfig.request.fps)
+        try await Task.sleep(for:.milliseconds(max(milliseconds,frameInterval + 50)))
+        try checkTask(call)
+        let id = UUID()
+        pendingFrame = id
+        #if TESTING
+        if let requestFrameOverride { requestFrameOverride(id) }
+        #endif
+        capture?.requestActionFrame(id)
+        for _ in 0..<100 {
+            try checkTask(call)
+            if let deliveredFrame { return deliveredFrame }
+            try await Task.sleep(for:.milliseconds(25))
+        }
+        throw MossDirect.Halt("操作后的画面未能及时发出，请检查共享状态。")
+    }
+
     private func checkTask(_ call: String) throws {
         try Task.checkCancellation()
-        guard mode == .live, currentCall == call, !paused, control, screen, northAvailable else { throw CancellationError() }
+        guard mode == .live, currentCall == call, !paused, control, screen, desktopAvailable else { throw CancellationError() }
         guard hasUserInput else { throw NorthError("没有对应的用户指令，未执行。") }
         guard sharing else { throw NorthError(status.isEmpty ? "请先从控制条开启主屏共享。" : status) }
+        if route == .moss && screenPhase != .sent { throw MossDirect.Halt("MOSS 没有实时主屏画面。") }
     }
 
     private func clearExecution(keepForRevision: Bool = false) {
         currentCall = nil
+        pendingFrame = nil
+        deliveredFrame = nil
         if !keepForRevision { activeTask = nil }
         actionSequence &+= 1
         watchdog?.cancel()
@@ -821,7 +999,14 @@ final class Session: ObservableObject {
         activity("")
     }
 
-    private func applyNorth(_ action: DesktopAction, call: String) async throws -> String {
+    private func directSnapshot(_ call: String) async throws -> Data {
+        try checkTask(call)
+        if let mock = snapshotOverride { return try await mock() }
+        guard let capture else { throw MossDirect.Halt("主屏采集已结束。") }
+        return try await capture.snapshot()
+    }
+
+    private func applyDesktop(_ action: DesktopAction, call: String, expectedScreen: ScreenFingerprint? = nil) async throws -> String {
         try checkTask(call)
         if !automatic && !action.isPoint {
             approved = nil
@@ -832,8 +1017,16 @@ final class Session: ObservableObject {
             }
             try checkTask(call)
             guard approved == request.id else { throw NorthError("用户拒绝或操作已过期，请停止当前任务。") }
-            if action.needsAccessibility && request.frontPID != NSWorkspace.shared.frontmostApplication?.processIdentifier {
-                throw NorthError("前台应用已切换，停止执行。")
+            if action.needsAccessibility {
+                if let expectedScreen {
+                    let latest = ScreenFingerprint(try await directSnapshot(call))
+                    guard expectedScreen.resembles(latest) else {
+                        throw MossDirect.Halt("等待确认时画面已变化，未执行原操作。")
+                    }
+                }
+                guard request.frontPID != nil, request.frontPID == frontmostPID() else {
+                    throw NorthError("前台应用已切换，停止执行。")
+                }
             }
         }
         releaseFocus?()
@@ -860,7 +1053,7 @@ final class Session: ObservableObject {
     private func propose(_ title: String, action: DesktopAction? = nil, call: String? = nil, practice: Practice.Change? = nil) {
         let app = action == nil ? nil : NSWorkspace.shared.frontmostApplication
         let proposal = Review(title: title, action: action, call: call, practice: practice,
-                              frontPID: app?.processIdentifier, frontName: app?.localizedName,
+                              frontPID: action == nil ? nil : frontmostPID(), frontName: app?.localizedName,
                               deadline: Date().addingTimeInterval(30))
         compact = false
         review = proposal

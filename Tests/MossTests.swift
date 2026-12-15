@@ -59,7 +59,7 @@ func testMoss() throws {
     ])
     precondition(first.actions == ["attach_session"])
     first.emit("session_attached")
-    first.emit("session.updated", ["error": ""])
+    first.emit("session.updated", ["error": "", "tools":["desktop"]])
     first.emit("session.updated", ["error": ""])
     precondition(first.actions == ["attach_session", "session.update", "media.mode", "media.configure"])
     client.sendVideo(Data([1]), keyFrame: true)

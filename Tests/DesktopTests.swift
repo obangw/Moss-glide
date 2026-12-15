@@ -5,7 +5,7 @@ import Foundation
     func parse(_ payload: [String: Any]) throws -> DesktopAction {
         try DesktopAction.parse(name: "desktop", arguments: payload)
     }
-    precondition(JSONSerialization.isValidJSONObject(DesktopAction.tools))
+    precondition(JSONSerialization.isValidJSONObject(DesktopAction.parameters()))
     let point = try parse(["action": "point", "x": 0, "y": 1000])
     precondition(point.isPoint && !point.needsAccessibility && !point.opensApplication)
     let drag = try parse(["action": "drag", "x": 500, "y": 500, "x2": 1000, "y2": 0])

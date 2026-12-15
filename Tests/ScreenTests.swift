@@ -33,9 +33,31 @@ import ScreenCaptureKit
     source.ownWindowFilter = SCContentFilter(desktopIndependentWindow:own)
     defer { source.stop() }
     var keyframes = 0, previews = 0, packets = 0
+    var requested = [UUID](), refreshed = [UUID]()
+    var fingerprints = [ScreenFingerprint]()
     source.onFrame = { data,key in
         packets += 1
         if key && data.count > 10 { keyframes += 1 }
+    }
+    source.onActionFrame = { id,data,fingerprint in
+        precondition(data.count > 4)
+        let types = (0..<(data.count - 4))
+            .filter { data[$0...].starts(with:[0,0,0,1]) }
+            .map { data[$0 + 4] & 0x1f }
+        precondition(types.contains(7) && types.contains(8) && types.contains(5), "Missing SPS, PPS or IDR")
+        refreshed.append(id)
+        fingerprints.append(fingerprint)
+    }
+    func refresh() async throws {
+        let expected = ScreenFingerprint(try await source.snapshot())
+        let id = UUID()
+        requested.append(id)
+        source.requestActionFrame(id)
+        for _ in 0..<40 where refreshed.count < requested.count { try await Task.sleep(for:.milliseconds(50)) }
+        guard refreshed == requested else { throw NorthError("Missing or mismatched action frame.") }
+        guard fingerprints.last?.resembles(expected) == true else {
+            throw NorthError("Action fingerprint did not match the test window.")
+        }
     }
     source.onPreview = { data in if NSBitmapImageRep(data:data) != nil { previews += 1 } }
     source.onNeedsAccess = { preconditionFailure("No permission prompt in a synthetic window test") }
@@ -61,8 +83,12 @@ import ScreenCaptureKit
     for _ in 0..<40 where keyframes < 2 { try await Task.sleep(for:.milliseconds(100)) }
     print("Refresh",previews,"previews",packets,"video packets",keyframes,"IDRs")
     guard keyframes >= 2 else { throw NorthError("Missing first keyframe or idle refresh.") }
+    try await refresh()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
     panel.backgroundColor = .blue
     fill.layer?.backgroundColor = CGColor(red:0,green:0,blue:1,alpha:1)
+    CATransaction.commit()
     panel.display()
     CATransaction.flush()
     var changed = false
@@ -72,11 +98,16 @@ import ScreenCaptureKit
         if pixel.blueComponent > pixel.redComponent + 0.5 { changed = true; break }
     }
     guard changed else { throw NorthError("Snapshot did not reflect updated test window.") }
+    try await refresh()
+    guard !fingerprints[0].resembles(fingerprints[1]) else { throw NorthError("Stale action fingerprint.") }
+    source.requestActionFrame(UUID()) // Invalidate a pending callback before the main actor yields.
     source.disableVideo()
+    source.requestActionFrame(UUID())
     _ = try await center()
     source.stop()
     guard (try? await source.snapshot()) == nil else { throw NorthError("Stale frame after shutdown.") }
     let hasVideo = try await source.start(video:nil)
+    source.requestActionFrame(UUID())
     let localOnly = try await center()
     guard !hasVideo, localOnly.blueComponent > localOnly.redComponent + 0.5 else {
         throw NorthError("No local snapshot in audio-only mode.")
@@ -96,7 +127,8 @@ import ScreenCaptureKit
     print("PASS diagnostic: " + s.screenReport)
     s.cancelScreenTest()
     precondition(s.screenThumbnail == nil)
-    print("PASS ScreenCaptureKit own window: preview, JPEG red → blue, H.264, idle refresh, video fallback and stop")
+    guard refreshed == requested else { throw NorthError("Stale action frame after shutdown.") }
+    print("PASS ScreenCaptureKit own window: preview, JPEG red → blue, H.264, idle and tagged IDRs, video fallback and stop")
 }
 
 /// No OS permissions are changed or requested by the access tests.

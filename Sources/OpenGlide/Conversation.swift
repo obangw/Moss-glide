@@ -38,9 +38,10 @@ struct MiniBar: View {
                         .font(.system(size: 13, weight: .semibold))
                     Text(s.mode == .demo ? "离线示例" : s.screenSummary)
                         .font(.system(size: 10.5,weight: .medium)).foregroundStyle(Color.secondaryInk)
+                        .lineLimit(1).minimumScaleFactor(0.85)
                 }
             }.frame(width: 108, height: 56).overlay(DragZone())
-                .help(s.busy ? "NorthCUA · " + s.currentActivity : (s.status.isEmpty ? s.screenSummary : s.status))
+                .help(s.busy ? "\(s.route.title) · \(s.currentActivity)" : (s.status.isEmpty ? s.screenSummary : s.status))
             let empty = s.draft.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
             HStack(spacing: 5) {
                 TextField(s.mode == .demo ? "试试「勾选第一项」" : "说话或输入指令…", text: $s.draft)
@@ -59,8 +60,8 @@ struct MiniBar: View {
                     IconButton(symbol:"display",hint:(s.sharing || s.screenStarting) ? "停止主屏共享" : "恢复主屏共享",
                                fill:s.sharing ? .seaWash : .rule,tint:s.sharing ? .greenSea : .ink,side:33) { s.toggleScreen() }
                 }
-                if s.control && s.northAvailable {
-                    IconButton(symbol:s.paused ? "play.fill" : "pause.fill",hint:s.paused ? "恢复桌面控制" : "暂停桌面控制",
+                if s.control && s.desktopAvailable {
+                    IconButton(symbol:s.paused ? "play.fill" : "pause.fill",hint:s.paused ? "恢复\(s.route.title)" : "暂停\(s.route.title)",
                                fill:s.paused ? .rule : .seaWash,side:33) { s.togglePause() }
                 }
                 IconButton(symbol:"hand.raised",hint:"打断语音并取消任务",side:30) { s.interrupt() }
@@ -144,11 +145,13 @@ struct Conversation: View {
                 IconButton(symbol: "display", hint: s.sharing || s.screenStarting ? "停止共享" : "重新共享主屏", fill: s.sharing ? .seaWash : .rule, tint: s.sharing ? .greenSea : .ink) { s.toggleScreen() }
             }
             if s.sharing {
-                if s.control && s.northAvailable {
+                if s.control && s.desktopAvailable {
+                    let execution = s.paused ? "恢复控制" : (s.automatic ? "自动执行" : "逐次确认")
                     Button { s.togglePause() } label: {
-                        Label(s.paused ? "恢复控制" : (s.automatic ? "自动执行" : "逐次确认"),
+                        Label("\(s.route.title) · \(execution)",
                               systemImage: s.paused ? "play.fill" : "pause.fill")
                             .font(.system(size: 12, weight: .medium))
+                            .lineLimit(1).minimumScaleFactor(0.9)
                             .foregroundStyle(s.paused ? Color.secondaryInk : Color.greenSea)
                             .padding(.horizontal, 9).frame(height: 30)
                     }.buttonStyle(Press(fill: .seaWash, radius: 15)).help(s.paused ? "恢复桌面控制" : "暂停桌面控制")

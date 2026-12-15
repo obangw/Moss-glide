@@ -105,9 +105,30 @@ struct Scenery: View {
     }
 }
 
+extension Session.DesktopRoute {
+    var title: String {
+        switch self {
+        case .moss: return "MOSS 直控"
+        case .north: return "NorthCUA 级联"
+        }
+    }
+}
+
 struct HomeView: View {
     @ObservedObject var s: Session
     @FocusState private var editKey: Bool
+
+    private var controlDescription: String {
+        let mode = s.route.title
+        guard s.screen else { return "\(mode) · 需开启主屏共享" }
+        if s.route == .north && s.northKey.isEmpty {
+            return "\(mode) · 点右上角齿轮填写密钥"
+        }
+        let key = s.route == .moss ? " · 仅需下方密钥" : ""
+        let confirmation = s.automatic ? "自动执行" : "逐次确认"
+        return "\(mode)\(key) · \(confirmation)"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
@@ -118,7 +139,7 @@ struct HomeView: View {
                         Text("OpenGlide").font(.system(size: 29, weight: .bold, design: .rounded)).tracking(-0.7)
                         HStack(spacing: 7) {
                             Text("实时桌面助手").font(.system(size: 13, weight: .medium)).tracking(1.6)
-                            Text("v0.3.0").font(.system(size: 10, weight: .medium, design: .monospaced))
+                            Text("v0.4.0").font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(Color.ink.opacity(0.76))
                         }
                     }.padding(.top, 8).padding(.leading, 7).allowsHitTesting(false)
@@ -139,7 +160,7 @@ struct HomeView: View {
                 Color.rule.frame(height: 0.5).padding(.leading, 46)
                 feature("display", "共享主屏幕", "实时理解画面，可圈出指定位置", $s.screen)
                 Color.rule.frame(height: 0.5).padding(.leading, 46)
-                feature("cursorarrow.click.2", "桌面控制", s.screen ? (s.northKey.isEmpty ? "点击右上角配置 NorthCUA-Pro" : (s.automatic ? "NorthCUA-Pro · 自动执行" : "NorthCUA-Pro · 逐次确认")) : "开启共享主屏幕后可用", $s.control)
+                feature("cursorarrow.click.2", "桌面控制", controlDescription, $s.control)
                     .disabled(!s.screen).opacity(s.screen ? 1 : 0.55)
                 Spacer(minLength: 8)
                 HStack(spacing: 9) {
@@ -231,7 +252,8 @@ struct Connecting: View {
 
 struct HelpView: View {
     @ObservedObject var s: Session
-    @State private var testing = false
+    @State private var northTest: Task<Void, Never>?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack {
@@ -242,33 +264,11 @@ struct HelpView: View {
             }
             ScrollView {
                 VStack(alignment:.leading,spacing:15) {
+                    controlMode
                     ScreenCheckCard(s:s)
                     Divider()
-                    block("waveform", "MOSS-Live 1.1 · 对话", "首页密钥只留在内存中。共享主屏后，MOSS 可看屏、听你说话，也可以指挥 NorthCUA。")
-                    block("cursorarrow.motionlines", "NorthCUA-Pro · 执行", "执行时向 northgate.xiaobei.top 发送任务目标、步骤记录和主屏截图。请先隐藏私密窗口。")
-                    SecureField("NorthCUA API Key",text:$s.northKey)
-                        .textFieldStyle(.plain).padding(12).background(.white,in:RoundedRectangle(cornerRadius:11))
-                        .disabled(testing).onChange(of:s.northKey) { _,_ in s.northStatus = "" }
-                    HStack {
-                        Button("存入钥匙串") { s.saveNorth() }.disabled(s.northKey.isEmpty)
-                        Button(testing ? "检测中…" : "测试定位") {
-                            testing = true
-                            let token = s.northKey
-                            Task {
-                                defer { testing = false }
-                                do { s.northStatus = try await NorthSelfTest.test(token) }
-                                catch { s.northStatus = error.localizedDescription }
-                            }
-                        }.help("向 NorthCUA 发送一张合成测试图，不读取真实桌面。").disabled(s.northKey.isEmpty)
-                        Spacer()
-                        Button("移除密钥") { s.forgetNorth() }
-                    }.disabled(testing)
-                    if !s.northStatus.isEmpty {
-                        Text(s.northStatus).font(.system(size:12)).foregroundStyle(Color.greenSea).textSelection(.enabled)
-                    }
-                    Divider()
                     Toggle("自动执行桌面操作",isOn:$s.automatic).toggleStyle(.switch).font(.system(size:14,weight:.semibold))
-                    Text("关闭后将逐次确认。自动模式可能误点，请留意画面。操作鼠标和键盘需要允许辅助功能。")
+                    Text("关闭后将逐次确认。自动模式可能误点，请先隐藏私密窗口。操作鼠标和键盘需要辅助功能权限。")
                         .foregroundStyle(Color.secondaryInk).lineSpacing(3)
                     Button { DesktopAction.requestAccessibility() } label: {
                         Label("申请辅助功能权限",systemImage:"arrow.up.right.square")
@@ -278,11 +278,58 @@ struct HelpView: View {
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,4)
             }
             HStack {
-                Text("OpenGlide  0.3.0  ·  MIT").foregroundStyle(Color.secondaryInk)
+                Text("OpenGlide  0.4.0  ·  MIT").foregroundStyle(Color.secondaryInk)
                 Spacer()
                 Link("MOSS 接口文档 ↗",destination:URL(string:"https://platform.moss.cn/docs/reference/moss-live")!)
             }.font(.system(size:12))
-        }.padding(22)
+        }.padding(22).onDisappear { northTest?.cancel() }
+    }
+
+    private var controlMode: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("桌面控制方式", systemImage: "cursorarrow.motionlines")
+                .font(.system(size: 14, weight: .semibold))
+            Picker("桌面控制方式", selection: $s.route) {
+                ForEach(Session.DesktopRoute.allCases, id: \.self) { route in
+                    Text(route.title).tag(route)
+                }
+            }.pickerStyle(.segmented).labelsHidden()
+                .disabled(northTest != nil || s.testingScreen || s.checking)
+            if s.route == .moss {
+                Text("只需在首页填写 MOSS 密钥，密钥仅保留在内存中。MOSS-Live 1.1 需要主屏实时视频才能直接操作桌面。")
+                    .foregroundStyle(Color.secondaryInk).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+            } else {
+                northSettings
+            }
+        }
+    }
+
+    @ViewBuilder private var northSettings: some View {
+        Text("MOSS-Live 1.1 负责对话，首页密钥仅保留在内存中。NorthCUA-Pro 需另填 NorthGate 密钥。执行时会将任务目标、步骤记录和主屏截图发至 northgate.xiaobei.top。")
+            .foregroundStyle(Color.secondaryInk).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+        SecureField("NorthCUA API Key", text: $s.northKey)
+            .textFieldStyle(.plain).padding(12).background(.white, in: RoundedRectangle(cornerRadius: 11))
+            .disabled(northTest != nil).onChange(of: s.northKey) { _,_ in s.northStatus = "" }
+        HStack {
+            Button("存入钥匙串") { s.saveNorth() }.disabled(s.northKey.isEmpty)
+            Button(northTest == nil ? "测试定位" : "检测中…") {
+                let token = s.northKey
+                s.northStatus = ""
+                northTest = Task {
+                    defer { northTest = nil }
+                    let report: String
+                    do { report = try await NorthSelfTest.test(token) }
+                    catch { report = error.localizedDescription }
+                    if !Task.isCancelled { s.northStatus = report }
+                }
+            }.help("向 NorthCUA 发送一张合成测试图，可能计费，不读取真实桌面。").disabled(s.northKey.isEmpty)
+            Spacer()
+            Button("移除密钥") { s.forgetNorth() }
+        }.disabled(northTest != nil)
+        if !s.northStatus.isEmpty {
+            Text(s.northStatus).font(.system(size: 12)).foregroundStyle(Color.greenSea)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+        }
     }
 
     func block(_ icon: String, _ name: String, _ text: String) -> some View {
