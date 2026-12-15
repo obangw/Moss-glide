@@ -126,6 +126,7 @@ The transparent overlay lets clicks pass through and leaves keyboard focus with 
 | --- | --- |
 | Red **结束** or `⌃⌥.` | Cancel the task, end the session, and release audio and capture devices. If the shortcut is unavailable, use **结束会话 (End session)** from the OpenGlide icon in the menu bar. |
 | Hand icon **打断语音并取消任务** | Interrupt speech and cancel the current task while keeping the session open. You can also say `停止操作` or `stop`. Voice recognition takes time, so use the red button for an urgent stop. |
+| Move the mouse during an automatic desktop task | Take over control and cancel outstanding actions. The session stays open for a new instruction. Moving to an approval button in manual mode does not cancel the request. |
 | Pause | Cancel the current task and pause desktop control. Screen sharing can continue. Resume and give a new instruction to start again. |
 | Display | Stop sharing and cancel the desktop task. Click again to resume sharing if it was enabled at startup. |
 | Microphone | Mute the microphone stream. The audio device stays active. |
@@ -149,6 +150,8 @@ With desktop control and live video available, the bar shows **等待本轮响�
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
 2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It allows about 600 ms for video sampling before returning the tool result. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
 3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
+
+If the network falls behind, a new H.264 keyframe can replace older video frames still waiting to be sent. OpenGlide preserves audio, control messages and frames required to confirm an action.
 
 If speech is interrupted after a tool receipt, the client waits for a replacement reply tied to that request or the same turn. Pausing, stopping, or giving a new instruction cancels the pending step. MOSS response events determine when a reply ends. Silence, speech and captions do not set a per-reply deadline. A submitted tool result still requires a matching receipt within 15 seconds, and the overall task limit still applies.
 

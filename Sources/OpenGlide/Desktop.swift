@@ -483,11 +483,15 @@ extension DesktopAction {
         up.post(tap: .cghidEventTap)
     }
 
+    // Mark our own events even when the window server rewrites the source PID.
+    static let pointerEventTag = Int64.random(in: 1...Int64.max)
+
     @MainActor private func pointer(at p: CGPoint, to end: CGPoint?) async throws {
         func mouse(_ kind: CGEventType, at position: CGPoint, count: Int = 0) throws -> CGEvent {
             guard let event = CGEvent(mouseEventSource: nil, mouseType: kind, mouseCursorPosition: position,
                                       mouseButton: .left) else { throw Refusal("无法创建指针事件") }
             event.flags = []
+            event.setIntegerValueField(.eventSourceUserData, value: Self.pointerEventTag)
             event.setIntegerValueField(.mouseEventClickState, value: Int64(count))
             return event
         }
@@ -504,6 +508,7 @@ extension DesktopAction {
                                       wheel1: Int32(lines), wheel2: 0, wheel3: 0)
             else { throw Refusal("无法创建滚动事件") }
             event.flags = []
+            event.setIntegerValueField(.eventSourceUserData, value: Self.pointerEventTag)
             event.location = p
             event.post(tap: .cghidEventTap)
         case .drag:

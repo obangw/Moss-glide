@@ -74,6 +74,7 @@ final class Session: ObservableObject {
     private var direct: MossDirect? {
         didSet {
             if oldValue != nil, direct == nil, !busy { activity("") }
+            updatePointerWatch()
         }
     }
     private var pendingFrame: UUID?
@@ -101,6 +102,7 @@ final class Session: ObservableObject {
     private var activeTask: (id: String?, revision: Int, progress: NorthProgress)?
     @Published private(set) var currentActivity = ""
     var onOverlay: ((String,Bool) -> Void)?
+    var onPointerWatch: ((Bool) -> Void)?
     var onMark: ((CGPoint,CGPoint?,String) -> Void)?
     var avoidTarget: ((CGPoint,CGPoint?) -> Void)?
     var frontmostPID: @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
@@ -183,7 +185,7 @@ final class Session: ObservableObject {
     var createScreen: () -> ScreenIO = { ScreenIO() }
     @Published var level: Float = 0
     @Published var speaking = false
-    @Published var busy = false
+    @Published var busy = false { didSet { updatePointerWatch() } }
     @Published var preview: NSImage?
     @Published var transcript = [Entry]()
     @Published var practice = Practice()
@@ -698,6 +700,28 @@ final class Session: ObservableObject {
         speaking = false
         chunks = 0
         return audio?.flush() ?? 0
+    }
+
+    // A direct task is still live between tool calls, even while busy is false.
+    // A voice conversation alone and manual reviews must not arm takeover.
+    private var pointerWatchStart: TimeInterval?
+    private var acceptsTakeover: Bool {
+        guard mode == .live, control, screen, automatic, desktopAvailable, !paused else { return false }
+        return busy || direct?.expectsAction == true || (direct?.steps ?? 0) > 0
+    }
+
+    private func updatePointerWatch() {
+        let active = acceptsTakeover
+        guard active != (pointerWatchStart != nil) else { return }
+        pointerWatchStart = active ? ProcessInfo.processInfo.systemUptime : nil
+        onPointerWatch?(active)
+    }
+
+    func pointerMoved(at timestamp: TimeInterval, delta: CGVector, sourcePID: Int64, tag: Int64) {
+        guard let start = pointerWatchStart, timestamp >= start, acceptsTakeover,
+              delta.dx != 0 || delta.dy != 0, tag != DesktopAction.pointerEventTag,
+              sourcePID != Int64(ProcessInfo.processInfo.processIdentifier) else { return }
+        interrupt()
     }
 
     func togglePause() {
