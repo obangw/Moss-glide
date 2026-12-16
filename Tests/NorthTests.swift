@@ -201,6 +201,48 @@ private func reply(_ name: String, _ args: Object, count: Int = 1) throws -> Dat
     try await Task.sleep(for:.milliseconds(50))
     s.stop()
     precondition(frames == 5 && !s.busy && s.control && s.review == nil)
+    try await testNorthClickAfterPoint()
+}
+
+@MainActor private func testNorthClickAfterPoint() async throws {
+    let s = Session()
+    defer { s.stop() }
+    s.loadNorthKey = { "north-synthetic" }
+    s.route = .north
+    s.key = ""
+    s.mode = .live
+    s.sharing = true
+    let client = MossClient { _ in MockMossSocket() }
+    s.bindDesktop(client)
+    client.onToolsReady?(true)
+    s.frontmostPID = { 321 }
+    let target = CGPoint(x: 200, y: 380)
+    var events = [String]()
+    s.onMark = { p,_,_ in
+        precondition(p == target)
+        events.append("mark")
+    }
+    s.onClearMark = { events.append("clear") }
+    s.performDesktop = { action in
+        precondition(action.target == target)
+        events.append(action.actionName)
+        return "OK"
+    }
+    s.snapshotOverride = { Data([255,216,UInt8(events.count)]) }
+    let point = try reply("desktop",["action":"point","x":200,"y":380])
+    let click = try reply("desktop",["action":"click","x":200,"y":380])
+    s.decideNorth = { _,_,_,history,_ in
+        switch history.count {
+        case 0: return try NorthCUA.parse(point,status:200)
+        case 1: return try NorthCUA.parse(click,status:200)
+        default: return .finish("已打开目标",true)
+        }
+    }
+    let goal = "标出按钮然后点击"
+    s.receiveTranscript(user:true,id:"point-click",content:goal,final:true)
+    s.receive("point-click","north_cua",["goal":goal])
+    for _ in 0..<150 where s.busy { try await Task.sleep(for:.milliseconds(20)) }
+    precondition(!s.busy && events == ["mark", "clear", "click"])
 }
 
 /// One MOSS voice turn, one corrected task, several desktop actions, one spoken result.

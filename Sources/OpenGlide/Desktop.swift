@@ -79,6 +79,7 @@ struct DesktopAction {
     var isReturnKey: Bool { shortcut?.keyCode == kVK_Return && shortcut?.flags.contains(.maskShift) != true }
     var actionName: String { isMessageSend ? "send_message" : kind.rawValue }
     var isPoint: Bool { kind == .point }
+    var isClick: Bool { kind == .click || kind == .doubleClick }
     var opensApplication: Bool { kind == .open || kind == .browse }
     var needsAccessibility: Bool { targetLabel != nil || (!isPoint && !opensApplication) }
     var reviewText: String? { kind == .type || kind == .browse ? value : nil }
@@ -273,9 +274,14 @@ extension DesktopAction {
         _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
     }
 
+    /// Use the full display in logical points, including the menu bar and Dock.
+    /// Both the event location and the overlay use a top-left origin.
     static func position(_ p: CGPoint, in bounds: CGRect) -> CGPoint {
-        CGPoint(x: bounds.minX + (bounds.width - 1) * p.x / 1000,
-                y: bounds.minY + (bounds.height - 1) * p.y / 1000)
+        func axis(_ value: CGFloat, _ length: CGFloat) -> CGFloat {
+            max(0, length - 1) * min(1000, max(0, value)) / 1000
+        }
+        return CGPoint(x: bounds.minX + axis(p.x, bounds.width),
+                       y: bounds.minY + axis(p.y, bounds.height))
     }
 
     /// Resolve before replay detection so label and coordinate calls share the same checks.

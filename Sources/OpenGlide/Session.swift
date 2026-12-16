@@ -111,6 +111,7 @@ final class Session: ObservableObject {
     var onOverlay: ((String,Bool) -> Void)?
     var onPointerWatch: ((Bool) -> Void)?
     var onMark: ((CGPoint,CGPoint?,String) -> Void)?
+    var onClearMark: (() -> Void)?
     var avoidTarget: ((CGPoint,CGPoint?) -> Void)?
     var frontmostPID: @MainActor () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
     var snapshotOverride: (@MainActor () async throws -> Data)?
@@ -1335,7 +1336,9 @@ final class Session: ObservableObject {
         if let p = action.target {
             if action.isPoint { try action.verifyTarget() }
             avoidTarget?(p,action.destination)
-            onMark?(p,action.destination,action.summary)
+            // Navigation can replace the page while an earlier marker is still visible.
+            if action.isClick { onClearMark?() }
+            else { onMark?(p,action.destination,action.summary) }
             if action.isPoint { return "已在主屏上标出目标。" }
         }
         let pid = frontmostPID()

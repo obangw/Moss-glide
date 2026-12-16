@@ -13,6 +13,19 @@ import Foundation
     let display = CGRect(x: 0, y: 0, width: 1440, height: 900)
     precondition(DesktopAction.position(drag.destination!, in: display) == CGPoint(x: 1439, y: 0))
     precondition(DesktopAction.position(point.target!, in: display) == CGPoint(x: 0, y: 899))
+    // Coordinates are logical display points. A Retina backing store or video
+    // downscale must not be applied a second time when dispatching a target.
+    let target = CGPoint(x: 250, y: 750)
+    for (rect, expected) in [
+        (display, CGPoint(x: 359.75, y: 674.25)),
+        (CGRect(x: 0, y: 0, width: 1728, height: 1117), CGPoint(x: 431.75, y: 837)),
+        (CGRect(x: -900, y: 26, width: 900, height: 1440), CGPoint(x: -675.25, y: 1105.25))
+    ] {
+        precondition(DesktopAction.position(target, in: rect) == expected)
+        precondition(DesktopAction.position(.zero, in: rect) == rect.origin)
+        precondition(DesktopAction.position(CGPoint(x: 1000, y: 1000), in: rect) ==
+                     CGPoint(x: rect.maxX - 1, y: rect.maxY - 1))
+    }
     let scroll = try parse(["action": "scroll", "lines": -3, "x": 1, "y": 1])
     precondition(scroll.summary.contains("向下"))
     let open = try parse(["action": "open_app", "app": "safari"])
