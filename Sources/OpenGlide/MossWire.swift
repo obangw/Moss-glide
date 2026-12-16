@@ -5,6 +5,9 @@ struct MossVideoConfig {
     let fps, bitrateKbps, maxLongSide, keyframeIntervalMs: Int
 
     static let request = MossVideoConfig(fps: 6, bitrateKbps: 1200, maxLongSide: 960, keyframeIntervalMs: 2000)
+    // Request additional detail for small UI controls. The server can cap
+    // these values, so never assume this preset when decoding its reply.
+    static let directRequest = MossVideoConfig(fps: 6, bitrateKbps: 1800, maxLongSide: 1280, keyframeIntervalMs: 2000)
 
     var settings: [String: Any] {
         ["codecs": ["h264"], "fps": fps, "bitrate_kbps": bitrateKbps,
@@ -60,6 +63,12 @@ struct MossVideoConfig {
         data.append(frame)
         return data
     }
+
+    fileprivate static func isKeyframe(_ message: URLSessionWebSocketTask.Message) -> Bool {
+        guard case .data(let bytes) = message, bytes.first == MossStream.screen.rawValue,
+              bytes.count > 10 else { return false }
+        return bytes[bytes.startIndex + 9] == 1
+    }
 }
 
 enum MossStream: UInt8 {
@@ -95,7 +104,8 @@ final class MossSocket: MossTransport {
     private(set) var rejection: MossAccess.Handshake?
     private let session: URLSession
     private let socket: URLSessionWebSocketTask
-    private var pending: [(message: Message, onSent: (() -> Void)?)] = []
+    typealias PendingWrite = (message: Message, onSent: (() -> Void)?)
+    private var pending: [PendingWrite] = []
     private var traceStart = ProcessInfo.processInfo.systemUptime
     private var frames = 0, videoBytes = 0, audioBytes = 0
     private var sending = false
@@ -131,11 +141,28 @@ final class MossSocket: MossTransport {
         }
     }
 
+    static func enqueue(_ message: Message, onSent: (() -> Void)?, into pending: inout [PendingWrite]) -> Bool {
+        // An IDR carries its own parameter sets. Replace only unsent video after
+        // the last control message or write receipt (first frame / action frame).
+        // Leave the entire dependency chain intact when adding a delta frame.
+        if !pending.isEmpty, MossVideoConfig.isKeyframe(message) {
+            let barrier = pending.lastIndex { item in
+                item.onSent != nil || (!MossStream.screen.matches(item.message) && !MossStream.microphone.matches(item.message))
+            }
+            let start = barrier.map { $0 + 1 } ?? 0
+            pending[start...].removeAll { MossStream.screen.matches($0.message) }
+        }
+        guard pending.count < 90 else { return false }
+        pending.append((message, onSent))
+        return true
+    }
+
     func send(_ message: Message, onSent: (() -> Void)?) {
         guard !finished, !closing else { return }
-        // A stalled network must not turn live input into a growing backlog of stale actions.
-        guard pending.count < 90 else { fail("网络拥塞，已停止本次会话。"); return }
-        pending.append((message, onSent))
+        guard Self.enqueue(message, onSent: onSent, into: &pending) else {
+            fail("网络拥塞，已停止本次会话。")
+            return
+        }
         if pending.count.isMultiple(of: 10) { MossTrace.shared?.local(.backlog, value: pending.count) }
         drain()
     }

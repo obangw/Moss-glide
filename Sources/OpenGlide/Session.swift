@@ -74,11 +74,14 @@ final class Session: ObservableObject {
     private var direct: MossDirect? {
         didSet {
             if oldValue != nil, direct == nil, !busy { activity("") }
+            updatePointerWatch()
         }
     }
     private var pendingFrame: UUID?
+    private var actionFrameQueued = false
     private var deliveredFrame: ScreenFingerprint?
     var receiptTimeout: TimeInterval = 15
+    var directTimeLimit = MossDirect.maximumDuration
     #if TESTING
     var requestFrameOverride: ((UUID) -> Void)?
     #endif
@@ -86,6 +89,9 @@ final class Session: ObservableObject {
     @Published var screen = true { didSet { if !screen { control = false } } }
     @Published var control = true
     @Published var automatic = true
+    @Published var appAccess = ApplicationAccess.load() {
+        didSet { if appAccess != oldValue { appAccess.save() } }
+    }
     @Published private(set) var paused = false
     private var hasUserInput = false
     private var actionSequence: UInt64 = 0
@@ -94,12 +100,16 @@ final class Session: ObservableObject {
     private var watchdog: Task<Void, Never>?
     private var overlayAnswer = ""
     private var voiceTurns = Set<String>()
-    private var pendingVoiceTurn: String?
+    @Published private var pendingVoiceTurn: String?
+    private var speechEpoch: UInt64 = 0
+    private var revisedNorth: NorthProgress?
     private var inputTurn: UInt64 = 0
+    private var delivery = MessageDelivery()
     private var dispatchedTurn: UInt64?
     private var activeTask: (id: String?, revision: Int, progress: NorthProgress)?
     @Published private(set) var currentActivity = ""
     var onOverlay: ((String,Bool) -> Void)?
+    var onPointerWatch: ((Bool) -> Void)?
     var onMark: ((CGPoint,CGPoint?,String) -> Void)?
     var onClearMark: (() -> Void)?
     var avoidTarget: ((CGPoint,CGPoint?) -> Void)?
@@ -126,13 +136,16 @@ final class Session: ObservableObject {
         guard !content.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { return }
         if voiceTurns.insert(id).inserted {
             MossTrace.shared?.local(.firstVoiceFragment)
-            if route == .moss && control && screen {
-                // A partial transcript can interrupt a task, but can't authorize one.
-                pendingVoiceTurn = paused ? nil : id
-                cancelDirect(nextVoice:pendingVoiceTurn)
-                hasUserInput = false
+            speechEpoch &+= 1
+            pendingVoiceTurn = paused ? nil : id
+            if !paused, control, screen, busy || socket?.pendingNorthReceipt != nil ||
+                socket?.holdingDesktop == true || direct?.expectsAction == true || (direct?.steps ?? 0) > 0 {
+                // Hold new input, keeping the original tool and receipt owner.
+                socket?.beginInterlude(id)
             } else {
-                beginInput()
+                if route == .moss { cancelDirect(nextVoice:pendingVoiceTurn) }
+                else { revisedNorth = nil }
+                hasUserInput = false
             }
             overlayAnswer = ""
             updateOverlay()
@@ -140,9 +153,27 @@ final class Session: ObservableObject {
         guard final else { return }
         if Self.isStopCommand(content) {
             interrupt()
-        } else if pendingVoiceTurn == id {
-            beginInput(content,voice:true)
+            return
         }
+        guard pendingVoiceTurn == id else { return }
+        let intent = DesktopSpeech(content)
+        let holding = socket?.holdingDesktop == true
+        if holding, intent == .acknowledgement || intent == .progress {
+            socket?.retainGoal(for:id)
+            return
+        }
+        // Acknowledgements and progress questions alone never authorize input.
+        if intent == .acknowledgement || intent == .progress {
+            pendingVoiceTurn = nil
+            hasUserInput = false
+            return
+        }
+        let prior = holding && intent == .refinement ? direct : nil
+        if holding {
+            if route == .north { retireNorth(refining:intent == .refinement) }
+            cancelDirect(nextVoice:id)
+        }
+        beginInput(content,voice:true,refining:prior)
     }
 
     func saveNorth() {
@@ -167,7 +198,7 @@ final class Session: ObservableObject {
     @Published var draft = ""
     @Published var muted = false
     @Published var sharing = false
-    enum ScreenPhase { case idle, waitingForAccess, starting, sending, sent, local, failed }
+    enum ScreenPhase { case idle, waitingForAccess, starting, sending, sent, local, failed, displayChanged }
     @Published private(set) var screenPhase: ScreenPhase = .idle
     private var frameTimeout: Task<Void,Never>?
     private var diagnostic: ScreenIO?
@@ -183,7 +214,7 @@ final class Session: ObservableObject {
     var createScreen: () -> ScreenIO = { ScreenIO() }
     @Published var level: Float = 0
     @Published var speaking = false
-    @Published var busy = false
+    @Published var busy = false { didSet { updatePointerWatch() } }
     @Published var preview: NSImage?
     @Published var transcript = [Entry]()
     @Published var practice = Practice()
@@ -204,6 +235,7 @@ final class Session: ObservableObject {
         if mode == .demo { return "离线练习" }
         if mode == .connecting { return "正在连接" }
         if review != nil { return "等待确认" }
+        if pendingVoiceTurn != nil && socket?.holdingDesktop == true { return "正在听补充" }
         if !currentActivity.isEmpty { return currentActivity }
         if busy { return "执行中" }
         if paused { return "控制已暂停" }
@@ -300,8 +332,18 @@ final class Session: ObservableObject {
             self.desktopAvailable = enabled
             MossTrace.shared?.local(.toolsReady, value: enabled ? 1 : 0)
         }
+        client.onInterludeEnded = { [weak self] id, needsDecision in
+            guard let self, self.generation == epoch, self.pendingVoiceTurn == id else { return }
+            self.pendingVoiceTurn = nil
+            guard needsDecision, let turn = self.direct, turn.steps == 0, turn.pendingCall == nil, !turn.finished,
+                  turn.remaining > 0, self.mode == .live, self.control, self.hasUserInput,
+                  !self.paused, self.sharing, self.desktopAvailable, self.screenPhase == .sent else { return }
+            self.awaitDecision(turn)
+            self.socket?.requestDesktopDecision(MossDirect.localOnly +
+                "用户刚才只是附和或询问进度。重新看当前主屏，只继续原有未完成的要求，不要重复已经执行的动作。")
+        }
         client.onVoiceSkipped = { [weak self] inHistory in
-            guard let self, self.generation == epoch, let turn = self.direct, turn.steps == 0,
+            guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil,
                   self.mode == .live, self.hasUserInput, !self.paused, self.control else { return }
             MossTrace.shared?.local(.skipped, value: inHistory ? 1 : 0)
             // Never prompt for a previous instruction if this utterance was
@@ -317,14 +359,35 @@ final class Session: ObservableObject {
                 if turn.expectsAction { self.log("本轮语音没有关联到可执行的回复，请重新发出指令。", .system) }
             }
         }
+        client.followUp = { [weak self] answer in
+            guard let self, self.generation == epoch, self.mode == .live, self.hasUserInput,
+                  self.control, !self.paused, self.sharing, self.screenPhase == .sent, self.desktopAvailable,
+                  let turn = self.direct, turn.pendingCall == nil else { return .stop }
+            let policy = turn.followUp(after:answer)
+            // Near the task deadline, allow an incoming decision but do
+            // not queue new work that cannot reasonably finish in time.
+            return policy == .resume && turn.remaining < 2 ? .passive : policy
+        }
+        client.onHeldTool = { [weak self] id in
+            guard let self, self.generation == epoch, self.mode == .live, self.hasUserInput,
+                  self.control, !self.paused, self.sharing, self.screenPhase == .sent, self.desktopAvailable,
+                  !self.busy, let turn = self.direct, turn.steps > 0, turn.followUp(after:"") != .stop,
+                  (try? turn.begin(id)) != nil else { return false }
+            self.awaitReceipt(turn, call:id)
+            return true
+        }
+        client.onHandoffChanged = { [weak self] waiting in
+            guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return }
+            self.awaitDecision(turn, waitingForRun:waiting)
+        }
         client.onDesktopReplyEnded = { [weak self] completed, answer in
             guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return }
             self.watchdog?.cancel()
             do {
                 if completed, self.mode == .live, self.hasUserInput, !self.paused, self.control,
                    self.sharing, self.screenPhase == .sent, self.desktopAvailable,
-                   let prompt = try turn.recovery(after:answer) {
-                    self.log("还有未完成的本机步骤，已请求 MOSS 核对屏幕并继续。", .system)
+                   let prompt = try turn.initialPrompt(after:answer) {
+                    self.log("尚未收到第一步操作，已请求 MOSS 核对指令。", .system)
                     self.awaitDecision(turn)
                     self.socket?.requestDesktopDecision(prompt)
                     return
@@ -440,6 +503,15 @@ final class Session: ObservableObject {
     }
 
     var screenStarting: Bool { screenPhase == .waitingForAccess || screenPhase == .starting }
+    func displayParametersChanged(_ current: CaptureDisplay = .current) {
+        guard let capture else { return }
+        guard capture.display != current else {
+            MossTrace.shared?.local(.displayUnchanged)
+            return
+        }
+        screenFailed(CaptureDisplay.changed)
+    }
+
     var screenSummary: String {
         switch screenPhase {
         case .idle: return "未共享主屏"
@@ -447,6 +519,7 @@ final class Session: ObservableObject {
         case .starting: return "等待主屏画面"
         case .sending: return "正在发送首帧"
         case .failed: return "共享未启动"
+        case .displayChanged: return "请重新共享主屏"
         case .local: return paused ? "控制暂停" : "仅 CUA 截图"
         case .sent:
             if paused { return "控制暂停" }
@@ -559,9 +632,11 @@ final class Session: ObservableObject {
     }
 
     private func screenFailed(_ message:String) {
-        MossTrace.shared?.local(.screenFailed)
+        let changed = message == CaptureDisplay.changed
+        MossTrace.shared?.local(changed ? .displayChanged : .screenFailed)
+        if changed { stopDesktop() }
         stopScreen()
-        screenPhase = .failed
+        screenPhase = changed ? .displayChanged : .failed
         status = message
         compact = false
         log(message,.system)
@@ -700,25 +775,56 @@ final class Session: ObservableObject {
         return audio?.flush() ?? 0
     }
 
+    // A direct task is still live between tool calls, even while busy is false.
+    // A voice conversation alone and manual reviews must not arm takeover.
+    private var pointerWatchStart: TimeInterval?
+    private var acceptsTakeover: Bool {
+        guard mode == .live, control, screen, automatic, desktopAvailable, !paused else { return false }
+        return busy || direct?.expectsAction == true || (direct?.steps ?? 0) > 0
+    }
+
+    private func updatePointerWatch() {
+        let active = acceptsTakeover
+        guard active != (pointerWatchStart != nil) else { return }
+        pointerWatchStart = active ? ProcessInfo.processInfo.systemUptime : nil
+        onPointerWatch?(active)
+    }
+
+    func pointerMoved(at timestamp: TimeInterval, delta: CGVector, sourcePID: Int64, tag: Int64) {
+        guard let start = pointerWatchStart, timestamp >= start, acceptsTakeover,
+              delta.dx != 0 || delta.dy != 0, tag != DesktopAction.pointerEventTag,
+              sourcePID != Int64(ProcessInfo.processInfo.processIdentifier) else { return }
+        stopDesktop()
+    }
+
     func togglePause() {
         guard mode == .live, control else { return }
         paused.toggle()
         updateOverlay()
-        if paused { interrupt() }
+        if paused { stopDesktop() }
         log(paused ? "桌面控制已暂停" : "桌面控制已恢复", .system)
     }
 
-    private func awaitDecision(_ turn: MossDirect) {
+    private func awaitDecision(_ turn: MossDirect, waitingForRun: Bool = false) {
         MossTrace.shared?.local(.waitingReply, value: turn.steps)
-        activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · 等续答")
+        let waiting = waitingForRun ? "等后续回复" : "等下一步"
+        activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · \(waiting)")
         watchdog?.cancel()
-        let limit = min(receiptTimeout,turn.remaining)
-        watchdog = Task { [weak self,weak turn] in
-            try? await Task.sleep(for:.seconds(limit))
+        // Only server events decide when a response ends. Speech, silence
+        // and captions do not start or extend a separate decision timer.
+        // After an explicit end event there is no live decision to time out.
+        // Bound only the gap before a matching successor, never its reasoning.
+        let limit = waitingForRun ? min(receiptTimeout, turn.remaining) : turn.remaining
+        watchdog = Task { [weak self, weak turn] in
+            try? await Task.sleep(for: .seconds(limit))
             guard !Task.isCancelled, let self, let turn, self.direct === turn,
                   turn.pendingCall == nil else { return }
             MossTrace.shared?.local(.noResponse, value: turn.steps)
             self.cancelDirect()
+            if waitingForRun {
+                self.log("上一轮回复已结束，未收到匹配的后续回复。已停止本机操作。", .system)
+                return
+            }
             self.log(turn.steps == 0 ? "未收到 MOSS 本轮动作或答复，请重新发出指令。" :
                 "未收到 MOSS 下一步动作或最终答复，已停止本机任务。", .system)
         }
@@ -732,17 +838,28 @@ final class Session: ObservableObject {
         direct = nil
     }
 
-    private func beginInput(_ content: String = "", voice: Bool = false) {
+    private func retireNorth(refining: Bool) {
+        revisedNorth = refining ? activeTask?.progress : nil
+        revisedNorth?.noteRevision()
+        if let call = socket?.pendingNorthReceipt { socket?.cancelTool(callID:call) }
+        if let call = currentCall {
+            socket?.cancelTool(callID:call)
+            if currentCall == call { clearExecution() }
+        }
+    }
+
+    private func beginInput(_ content: String = "", voice: Bool = false, refining: MossDirect? = nil) {
         pendingVoiceTurn = nil
         guard !paused else { return }
         MossTrace.shared?.local(voice ? .inputVoice : .inputText)
         inputTurn &+= 1
+        delivery.begin(content, refining:refining != nil || revisedNorth != nil)
         hasUserInput = true
         if route == .moss && screen && control {
             // The first voice fragment already retired the previous turn.
             // Its response.created may be in flight when the final text arrives.
             if !voice { cancelDirect() }
-            let turn = MossDirect(request:content)
+            let turn = MossDirect(request:content, timeLimit:directTimeLimit,refining:refining)
             direct = turn
             if turn.expectsAction && desktopAvailable && sharing && screenPhase == .sent {
                 awaitDecision(turn)
@@ -750,7 +867,17 @@ final class Session: ObservableObject {
         }
     }
 
+    private func stopDesktop() {
+        pendingVoiceTurn = nil
+        revisedNorth = nil
+        hasUserInput = false
+        direct = nil
+        socket?.stopDesktop()
+        clearExecution()
+    }
+
     func interrupt() {
+        revisedNorth = nil
         pendingVoiceTurn = nil
         hasUserInput = false
         direct = nil
@@ -771,7 +898,9 @@ final class Session: ObservableObject {
         desktopAvailable = false
         overlayAnswer = ""
         voiceTurns.removeAll()
+        revisedNorth = nil
         inputTurn = 0
+        delivery = MessageDelivery()
         dispatchedTurn = nil
         currentActivity = ""
         cancelScreenTest()
@@ -835,7 +964,12 @@ final class Session: ObservableObject {
                 log("桌面任务已停止。", .system)
                 return
             }
-            beginInput(message)
+            let refinement = DesktopSpeech(message) == .refinement
+            if route == .north {
+                retireNorth(refining:refinement)
+                socket?.invalidateDesktopReply()
+            }
+            beginInput(message,refining:refinement ? direct : nil)
             socket?.sendText(message)
             releaseFocus?()
         }
@@ -849,6 +983,10 @@ final class Session: ObservableObject {
     func receive(_ call: String, _ name: String, _ arguments: [String:Any]) {
         guard mode == .live else { return }
         guard screen && !paused else { MossTrace.shared?.local(.noVideo, call: call); result(call,"桌面控制不可用，停止操作。",resume:false); return }
+        guard pendingVoiceTurn == nil, socket?.holdingDesktop != true else {
+            result(call,"用户正在补充要求，未执行。",resume:false)
+            return
+        }
         guard review == nil, !busy else { MossTrace.shared?.local(.busy, call: call); result(call,"已有任务进行中，未重复执行。",resume:false); return }
         if name == "desktop", !control, hasUserInput, sharing, screenPhase == .sent,
            let action = try? DesktopAction.parse(name:name,arguments:arguments), action.isPoint,
@@ -886,10 +1024,14 @@ final class Session: ObservableObject {
                 result(call,"本轮任务已受理，未再次操作。",resume:false)
                 return
             }
-            progress = NorthProgress()
+            progress = revisedNorth ?? NorthProgress()
         }
-        let waitingForInput = !hasUserInput
-        if !waitingForInput { dispatchedTurn = inputTurn }
+        guard hasUserInput else {
+            result(call,"尚无完整的用户指令，未执行。",resume:false)
+            return
+        }
+        revisedNorth = nil
+        dispatchedTurn = inputTurn
         activeTask = (taskID, revision, progress)
         currentCall = call
         actionSequence &+= 1
@@ -917,22 +1059,26 @@ final class Session: ObservableObject {
                     try await Task.sleep(for:.milliseconds(100))
                 }
                 try self.checkTask(call)
-                if waitingForInput { self.dispatchedTurn = self.inputTurn }
                 var observedPID: pid_t?
+                var observedScreen: ScreenFingerprint?
+                var observedSpeech = self.speechEpoch
                 var loop = NorthLoop(snapshot: { [weak self] in
                     guard let self else { throw CancellationError() }
                     try self.checkTask(call)
+                    try await self.waitForVoice(call)
                     observedPID = self.frontmostPID()
-                    if let mock = self.snapshotOverride { return try await mock() }
-                    guard let capture = self.capture else { throw NorthError("请开启主屏共享。") }
-                    return try await capture.snapshot()
+                    observedSpeech = self.speechEpoch
+                    let image = try await self.directSnapshot(call)
+                    observedScreen = ScreenFingerprint(image)
+                    return image
                 }, decide: self.decideNorth, perform: { [weak self] action in
                     guard let self else { throw CancellationError() }
                     if action.needsAccessibility, observedPID == nil || observedPID != self.frontmostPID() {
                         throw NorthError("看屏后前台应用已变化，本次操作已停止。")
                     }
                     if goal.contains("仅观察当前主屏") { throw NorthError("此任务仅允许观察画面，已拦截桌面操作。") }
-                    return try await self.applyDesktop(action, call:call)
+                    return try await self.applyDesktop(action,call:call,
+                        observedSpeech:observedSpeech,observation:observedScreen)
                 }, status: { [weak self] message in
                     if self?.currentCall == call { self?.activity(message) }
                 })
@@ -973,6 +1119,7 @@ final class Session: ObservableObject {
         compact = true
         releaseFocus?()
         let observedPID = frontmostPID()
+        let observedSpeech = speechEpoch
         actionSequence &+= 1
         let sequence = actionSequence
         watchdog = Task { [weak self] in
@@ -987,9 +1134,12 @@ final class Session: ObservableObject {
             guard let self, self.actionSequence == sequence, self.direct === turn else { return }
             let response: String
             do {
-                if let report = args["result"] as? String,
-                   [self.key,self.northKey].compactMap({ try? MossAccess.token($0) }).contains(where:report.contains) {
-                    throw MossDirect.Halt("拒绝回传包含 API 密钥的报告。")
+                // Reject credentials even in fields a malformed action should not have.
+                let secrets = [self.key,self.northKey].compactMap { try? MossAccess.token($0) }
+                for field in ["result", "remaining", "text", "url", "app", "target_label"] {
+                    if let text = args[field] as? String, secrets.contains(where: text.contains) {
+                        throw MossDirect.Halt("拒绝处理包含 API 密钥的动作。")
+                    }
                 }
                 response = try await turn.step(args, snapshot: {
                     try await self.directSnapshot(call)
@@ -999,14 +1149,16 @@ final class Session: ObservableObject {
                         throw MossDirect.Halt("看屏后前台应用已变化，未执行。")
                     }
                     if let text = action.reviewText,
-                       [self.key,self.northKey].compactMap({ try? MossAccess.token($0) }).contains(where:text.contains) {
+                       secrets.contains(where: text.contains) {
                         throw MossDirect.Halt("拒绝输入包含 API 密钥的内容。")
                     }
                     MossTrace.shared?.local(.executing, call: call)
-                    let result = try await self.applyDesktop(action,call:call,expectedScreen:before)
+                    let result = try await self.applyDesktop(action,call:call,expectedScreen:before,
+                                                             observedSpeech:observedSpeech,observation:before,
+                                                             willDispatch:{ turn.willDispatch(action, on:before) })
                     MossTrace.shared?.local(.performed, call: call)
                     return result
-                }, refresh: { try await self.refreshScreen(call,after:$0) },
+                }, refresh: { try await self.refreshScreen(call,after:$0,comparing:$1) },
                    status: { self.activity($0) })
             } catch {
                 guard !Task.isCancelled, self.actionSequence == sequence else { return }
@@ -1016,20 +1168,22 @@ final class Session: ObservableObject {
             }
             guard !Task.isCancelled, self.actionSequence == sequence, self.currentCall == call else { return }
             self.clearExecution()
-            if self.direct === turn {
-                self.activity("第\(turn.steps)步 · 等回执")
-                // No more actions until the server acknowledges this exact result.
-                let limit = min(self.receiptTimeout, turn.remaining)
-                self.watchdog = Task { [weak self, weak turn] in
-                    try? await Task.sleep(for:.seconds(limit))
-                    guard !Task.isCancelled, let self, let turn, self.direct === turn,
-                          turn.pendingCall == call else { return }
-                    MossTrace.shared?.local(.timeout, call: call)
-                    self.cancelDirect()
-                    self.log("等待 MOSS 操作回执超时，已停止本次任务。", .system)
-                }
-            }
+            if self.direct === turn { self.awaitReceipt(turn, call:call) }
             self.result(call,response)
+        }
+    }
+
+    private func awaitReceipt(_ turn: MossDirect, call: String) {
+        activity("第\(turn.steps)步 · 等回执")
+        watchdog?.cancel()
+        let limit = min(receiptTimeout, turn.remaining)
+        watchdog = Task { [weak self, weak turn] in
+            try? await Task.sleep(for:.seconds(limit))
+            guard !Task.isCancelled, let self, let turn, self.direct === turn,
+                  turn.pendingCall == call else { return }
+            MossTrace.shared?.local(.timeout, call: call)
+            self.cancelDirect()
+            self.log("等待 MOSS 操作回执超时，已停止本次任务。", .system)
         }
     }
 
@@ -1037,6 +1191,13 @@ final class Session: ObservableObject {
     /// Only its own write completion can release the pending tool result.
     func sendActionFrame(_ id: UUID, _ bytes: Data, _ fingerprint: ScreenFingerprint) {
         guard mode == .live, sharing, screenPhase == .sent else { return }
+        guard pendingFrame == id, !actionFrameQueued else {
+            // A late IDR may still be referenced by following video frames.
+            // It must never release a tool result or replace its evidence.
+            socket?.sendVideo(bytes,keyFrame:true)
+            return
+        }
+        actionFrameQueued = true
         socket?.sendVideo(bytes,keyFrame:true) { [weak self] in
             if self?.pendingFrame == id {
                 MossTrace.shared?.local(.frameSent, call: self?.currentCall, value: bytes.count)
@@ -1045,25 +1206,44 @@ final class Session: ObservableObject {
         }
     }
 
-    private func refreshScreen(_ call: String, after milliseconds: Int) async throws -> ScreenFingerprint {
-        let frameInterval = 1000 / max(1,config?.fps ?? MossVideoConfig.request.fps)
-        try await Task.sleep(for:.milliseconds(max(milliseconds,frameInterval + 50)))
+    private func refreshScreen(_ call: String, after milliseconds: Int,
+                               comparing before: ScreenFingerprint) async throws -> ScreenFingerprint {
         try checkTask(call)
+        let readiness = FrameReadiness(before:before, started:FrameReadiness.now, milliseconds:milliseconds,
+                                       fps:config?.fps ?? MossVideoConfig.request.fps)
         let id = UUID()
         MossTrace.shared?.local(.actionFrame, call: call)
         pendingFrame = id
-        #if TESTING
-        if let requestFrameOverride { requestFrameOverride(id) }
-        #endif
-        capture?.requestActionFrame(id)
-        for _ in 0..<100 {
+        actionFrameQueued = false
+        deliveredFrame = nil
+        let source = capture
+        defer { source?.cancelActionFrame(id) }
+        func requestFrame() {
+            #if TESTING
+            if let requestFrameOverride { requestFrameOverride(id); return }
+            #endif
+            source?.requestActionFrame(id,readiness:readiness)
+        }
+        requestFrame()
+        var retried = false
+        // Preserve the 2.5 s allowance for keyframe encoding and socket write.
+        while FrameReadiness.now < readiness.deadline + 2.5 {
             try checkTask(call)
             if let deliveredFrame {
                 // Leave one requested sampling period for MOSS to observe the
                 // new keyframe. A socket write alone isn't a decode receipt.
-                try await Task.sleep(for:.milliseconds(MossClient.videoSampleMilliseconds + 100))
+                guard let socket else { throw CancellationError() }
+                try await Task.sleep(for:.milliseconds(socket.videoSampleMilliseconds + 100))
                 try checkTask(call)
                 return deliveredFrame
+            }
+            // VideoToolbox may drop a forced frame or produce a non-IDR.
+            // Retry encoding once within the same budget, never a desktop
+            // action or a write already in progress on the socket.
+            if !retried, !actionFrameQueued, FrameReadiness.now >= readiness.deadline + 0.4 {
+                retried = true
+                MossTrace.shared?.local(.frameRetry, call:call)
+                requestFrame()
             }
             try await Task.sleep(for:.milliseconds(25))
         }
@@ -1101,8 +1281,34 @@ final class Session: ObservableObject {
         return try await capture.snapshot()
     }
 
-    private func applyDesktop(_ action: DesktopAction, call: String, expectedScreen: ScreenFingerprint? = nil) async throws -> String {
+    private func waitForVoice(_ call: String) async throws {
+        while socket?.holdingDesktop == true {
+            try checkTask(call)
+            try await Task.sleep(for:.milliseconds(30))
+        }
         try checkTask(call)
+    }
+
+    // Allow the window server to settle after moving the toolbar or
+    // restoring focus. Repeated clicks on a stable desktop need only yield
+    // briefly for queued takeover, voice and focus events.
+    private var panelReadyAt: TimeInterval = 0
+    func panelDidMove(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        panelReadyAt = now + 0.14
+    }
+    func inputDelay(for action: DesktopAction, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
+        guard automatic, action.target != nil, !action.isMessageSend else { return 140 }
+        return max(16, min(140, Int(ceil((panelReadyAt - now) * 1000))))
+    }
+
+    private func applyDesktop(_ action: DesktopAction, call: String, expectedScreen: ScreenFingerprint? = nil,
+                              observedSpeech: UInt64, observation: ScreenFingerprint?,
+                              willDispatch: () -> Void = {}) async throws -> String {
+        try await waitForVoice(call)
+        try delivery.check(action,front:frontmostPID())
+        if let value = action.reviewText, [key,northKey].compactMap({ try? MossAccess.token($0) }).contains(where:value.contains) {
+            throw NorthError("拒绝输入包含 API 密钥的内容。")
+        }
         if !automatic && !action.isPoint {
             approved = nil
             MossTrace.shared?.local(.review, call: call)
@@ -1128,6 +1334,7 @@ final class Session: ObservableObject {
         releaseFocus?()
         compact = true
         if let p = action.target {
+            if action.isPoint { try action.verifyTarget() }
             avoidTarget?(p,action.destination)
             // Navigation can replace the page while an earlier marker is still visible.
             if action.isClick { onClearMark?() }
@@ -1136,12 +1343,31 @@ final class Session: ObservableObject {
         }
         let pid = frontmostPID()
         if action.needsAccessibility {
-            try await Task.sleep(for:.milliseconds(140))
+            let delay = inputDelay(for:action)
+            MossTrace.shared?.local(.inputDelay, call:call, value:delay)
+            try await Task.sleep(for:.milliseconds(delay))
             guard pid != nil, pid == frontmostPID() else {
                 throw NorthError("前台应用发生变化，未执行。")
             }
         }
+        if observedSpeech != speechEpoch || action.isMessageSend {
+            // Recheck the conversation even if no one spoke. A notification
+            // or a window change can replace the recipient in the same app.
+            try await waitForVoice(call)
+            let checked = speechEpoch
+            let latest = ScreenFingerprint(try await directSnapshot(call))
+            guard checked == speechEpoch, observation?.resembles(latest) == true,
+                  !action.needsAccessibility || pid == frontmostPID() else {
+                throw NorthError(action.isMessageSend ? "发送前画面或目标已变化，未发送。" : "插话后画面或目标已变化，已停止原操作。")
+            }
+        }
         try checkTask(call)
+        if let capture, !capture.display.isCurrent {
+            screenFailed(CaptureDisplay.changed)
+            throw CancellationError()
+        }
+        try delivery.reserve(action,front:frontmostPID())
+        willDispatch()
         let actual = try await performDesktop(action)
         try checkTask(call)
         log(actual, .system)

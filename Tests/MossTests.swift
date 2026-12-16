@@ -66,7 +66,9 @@ func testMoss() throws {
     client.sendAudio(Data([1, 2]))
     precondition(first.packets.isEmpty)
     let stream: JSON = ["codec": "h264", "fps": 4, "bitrate_kbps": 800, "max_long_side": 720, "keyframe_interval_ms": 1500]
-    first.emit("media.configured", ["video": ["stream": stream]])
+    precondition((first.events.last?["video"] as? JSON)?["interval_ms"] as? Int == 500)
+    first.emit("media.configured", ["video": ["stream": stream, "interval_ms": 700] as JSON])
+    precondition(client.videoSampleMilliseconds == 700)
     precondition(configuration?.fps == 4 && configuration?.maxLongSide == 720)
     client.setMic(true)
     client.sendAudio(Data([0, 1]))
@@ -146,6 +148,21 @@ func testMoss() throws {
     first.emit("response.audio.done", interrupted)
     precondition(first.actions.last == "playback.stopped" && first.events.last?["played_audio_ms"] as? Int == 25)
 
+    var flushes = 0
+    client.onInterrupt = { flushes += 1; return 1 }
+    let drained = ["run_id":"old-audio", "turn_id":"3", "chunk_id":"c"]
+    let next = ["run_id":"new-audio", "turn_id":"4", "chunk_id":"d"]
+    first.emit("response.audio.context", drained)
+    first.onMessage?(.data(Data([0, 0])))
+    completions[2]()
+    first.emit("response.audio.context", next)
+    first.onMessage?(.data(Data([0, 0])))
+    first.emit("response.audio.stop", drained)
+    precondition(flushes == 0)
+    first.emit("response.audio.done", next)
+    completions[3]()
+    precondition(first.actions.last == "playback.completed")
+
     let baseline = first.events.count
     client.sendText("先打开日历")
     client.sendText("再切换到周视图")
@@ -215,6 +232,7 @@ func testMoss() throws {
     precondition(ready.isEmpty && first.actions.last == "media.configure")
     let partial: JSON = ["codec": " H.264 ", "fps": "5", "max_long_side": 720]
     first.emit("media.configured", ["video": ["stream": partial]])
+    precondition(client.videoSampleMilliseconds == 1000)
     precondition(ready.count == 1 && ready[0]?.fps == 5 && ready[0]?.maxLongSide == 720)
     precondition(ready[0]?.bitrateKbps == MossVideoConfig.request.bitrateKbps && warnings.isEmpty)
     let key = Data([0,0,0,1,0x65])

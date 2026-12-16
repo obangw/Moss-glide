@@ -9,6 +9,21 @@ struct ScreenFailure: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
+/// Only the main display is shared. AppKit's visible work area and the
+/// arrangement of other monitors do not define the model's coordinates.
+struct CaptureDisplay: Equatable {
+    let id: CGDirectDisplayID
+    let bounds: CGRect
+    let rotation: Double
+
+    static var current: Self {
+        let id = CGMainDisplayID()
+        return Self(id:id, bounds:CGDisplayBounds(id), rotation:CGDisplayRotation(id))
+    }
+    var isCurrent: Bool { self == Self.current }
+    static let changed = "主屏或坐标范围已改变，已停止共享和桌面操作。会话仍在继续，请核对主屏后点显示器按钮重新共享。"
+}
+
 /// VideoToolbox emits length-prefixed AVCC. The live socket expects Annex B including
 /// the codec's parameter sets on every random-access frame.
 enum AnnexB {
@@ -162,11 +177,56 @@ final class ScreenFrames {
     }
 }
 
+/// Wait at most the previous settling budget. A visibly different screen
+/// can be sent earlier once it has stayed stable for a capture interval.
+struct FrameReadiness {
+    private let before: ScreenFingerprint
+    private let quietPeriod: TimeInterval
+    let deadline: TimeInterval
+    private var lastTime: TimeInterval
+    private var lastFrame: ScreenFingerprint?
+    private var quietUntil: TimeInterval?
+
+    static var now: TimeInterval { CMClockGetTime(CMClockGetHostTimeClock()).seconds }
+
+    init(before: ScreenFingerprint, started: TimeInterval, milliseconds: Int, fps: Int) {
+        self.before = before
+        lastTime = started
+        let interval = 1.0 / Double(max(1, fps))
+        deadline = started + max(Double(milliseconds) / 1000, interval + 0.05)
+        quietPeriod = max(0.08, interval + 0.015)
+    }
+
+    var checkAt: TimeInterval { min(deadline, quietUntil ?? deadline) }
+
+    mutating func observe(at time: TimeInterval, fingerprint: () -> ScreenFingerprint?) {
+        guard time.isFinite, time > lastTime else { return }
+        lastTime = time
+        guard let frame = fingerprint() else {
+            quietUntil = nil
+            lastFrame = nil
+            return
+        }
+        if before.resembles(frame) {
+            quietUntil = nil
+        } else if quietUntil == nil || lastFrame?.resembles(frame) != true {
+            quietUntil = time + quietPeriod
+        }
+        lastFrame = frame
+    }
+
+    // A static desktop can yield no new sample. Re-encoding the previous
+    // buffer keeps video alive but cannot establish that the action worked.
+    func evidence(at time: TimeInterval) -> ScreenFingerprint {
+        if time == lastTime, let lastFrame { return lastFrame }
+        return before
+    }
+}
+
 private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     typealias ActionFrame = (id: UUID, fingerprint: ScreenFingerprint, sampleTime: TimeInterval)
     let queue = DispatchQueue(label:"org.openglide.screen",qos:.userInitiated)
-    let displayID: CGDirectDisplayID
-    private let bounds: CGRect
+    private let display: CaptureDisplay
     private let frames = ScreenFrames()
     private let videoSize: CGSize
     private var encoder: ScreenEncoder?
@@ -182,11 +242,11 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     private var active = false
     private var stopped = false
     private var heartbeat: DispatchSourceTimer?
+    private var pending: (id: UUID, readiness: FrameReadiness, timer: DispatchSourceTimer)?
 
-    init(displayID:CGDirectDisplayID, encoder:ScreenEncoder?, size:CGSize, frame:@escaping(Data,Bool,ActionFrame?)->Void,
+    init(display:CaptureDisplay, encoder:ScreenEncoder?, size:CGSize, frame:@escaping(Data,Bool,ActionFrame?)->Void,
          preview:@escaping(Data)->Void, error:@escaping(String)->Void, videoError:@escaping(String)->Void) {
-        self.displayID = displayID
-        self.bounds = CGDisplayBounds(displayID)
+        self.display = display
         self.encoder = encoder
         self.videoSize = size
         self.onFrame = frame
@@ -218,12 +278,52 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
     }
 
-    func requestActionFrame(_ id: UUID) {
-        queue.async { [weak self] in self?.encode(actionID:id) }
+    func requestActionFrame(_ id: UUID, readiness: FrameReadiness?) {
+        queue.async { [weak self] in
+            guard let self, self.active, !self.stopped else { return }
+            self.clearPending()
+            guard let readiness else { self.encode(actionID:id); return }
+            let timer = DispatchSource.makeTimerSource(queue:self.queue)
+            self.pending = (id,readiness,timer)
+            timer.setEventHandler { [weak self] in
+                guard let self, let request = self.pending, request.id == id else { return }
+                // An animation may have moved the deadline while this event was queued.
+                let delay = request.readiness.checkAt - FrameReadiness.now
+                if delay > 0 { request.timer.schedule(deadline:.now() + delay); return }
+                self.clearPending()
+                self.encode(actionID:id, evidence:request.readiness.evidence(at:self.latestTime))
+            }
+            timer.resume()
+            self.observePendingFrame(arming:true)
+        }
+    }
+
+    private func observePendingFrame(arming: Bool = false) {
+        guard var request = pending else { return }
+        let previousCheck = request.readiness.checkAt
+        request.readiness.observe(at:latestTime) {
+            guard let latest, let jpeg = try? frames.jpeg(latest,limit:1536) else { return nil }
+            return ScreenFingerprint(jpeg)
+        }
+        pending = request
+        guard arming || request.readiness.checkAt != previousCheck else { return }
+        request.timer.schedule(deadline:.now() + max(0, request.readiness.checkAt - FrameReadiness.now))
+    }
+
+    private func clearPending() {
+        pending?.timer.cancel()
+        pending = nil
+    }
+
+    func cancelActionFrame(_ id: UUID) {
+        queue.async { [weak self] in
+            if self?.pending?.id == id { self?.clearPending() }
+        }
     }
 
     func disableVideo() {
         queue.async { [weak self] in
+            self?.clearPending()
             self?.heartbeat?.cancel()
             self?.heartbeat = nil
             self?.active = false
@@ -249,8 +349,18 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
             guard let image = sample.imageBuffer, CVPixelBufferGetWidth(image) > 1, CVPixelBufferGetHeight(image) > 1 else { return }
             latest = image
             let now = ProcessInfo.processInfo.systemUptime
-            latestTime = now
-            if active { encode() }
+            // A delayed callback may carry an image displayed before the action.
+            // Compare host timestamps, not the arrival time on this queue.
+            if let ticks = info.first?[.displayTime] as? NSNumber {
+                latestTime = CMClockMakeHostTimeFromSystemUnits(ticks.uint64Value).seconds
+            } else {
+                let presentation = sample.presentationTimeStamp.seconds
+                latestTime = presentation.isFinite ? presentation : 0
+            }
+            if active {
+                observePendingFrame()
+                encode()
+            }
             if now-lastPreview >= 0.33 {
                 do {
                     let preview = try frames.jpeg(image,limit:640)
@@ -265,19 +375,18 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
     }
 
-    private func encode(actionID: UUID? = nil) {
+    private func encode(actionID: UUID? = nil, evidence: ScreenFingerprint? = nil) {
         guard let latest, let encoder, active, !stopped else { return }
-        guard displayID == CGMainDisplayID(), CGDisplayBounds(displayID) == bounds else {
-            onError("主显示器发生变化，请重新开启屏幕共享。")
+        guard display.isCurrent else {
+            onError(CaptureDisplay.changed)
             return
         }
         do {
             let resized = try frames.resized(latest,size:videoSize)
-            // Use the same source buffer that produced the resized IDR. Keep
-            // snapshot resolution so pre-action fingerprints are comparable.
-            // If JPEG conversion fails, still send the IDR as ordinary video so
-            // subsequent dependent frames remain decodable.
+            // The readiness check already fingerprinted this buffer, or
+            // withheld change evidence for a stale frame on an idle display.
             let action = actionID.flatMap { id -> ActionFrame? in
+                if let evidence { return (id, evidence, latestTime) }
                 guard let jpeg = try? frames.jpeg(latest,limit:1536) else { return nil }
                 return (id, ScreenFingerprint(jpeg), latestTime)
             }
@@ -293,7 +402,11 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
     func snapshot() async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { [self] in
-                guard !stopped, let latest, displayID == CGMainDisplayID(), CGDisplayBounds(displayID) == bounds else {
+                guard display.isCurrent else {
+                    continuation.resume(throwing:ScreenFailure(CaptureDisplay.changed))
+                    return
+                }
+                guard !stopped, let latest else {
                     continuation.resume(throwing:ScreenFailure("主屏画面已失效，请重新共享。"))
                     return
                 }
@@ -306,6 +419,9 @@ private final class ScreenSink: NSObject, SCStreamOutput, SCStreamDelegate, @unc
 
 @MainActor
 final class ScreenIO {
+    // Session creates a new ScreenIO for each user-initiated share. Pin the
+    // target before the first suspension, including the permission prompt.
+    let display = CaptureDisplay.current
     var onFrame: (Data,Bool) -> Void = { _,_ in }
     var onActionFrame: (UUID,Data,ScreenFingerprint) -> Void = { _,_,_ in }
     var onPreview: (Data) -> Void = { _ in }
@@ -351,14 +467,15 @@ final class ScreenIO {
         }
         try Task.checkCancellation()
         guard id == generation else { throw CancellationError() }
-        guard let display = content.displays.first(where:{ $0.displayID == CGMainDisplayID() }) else {
+        guard display.isCurrent else { throw ScreenFailure(CaptureDisplay.changed) }
+        guard let selected = content.displays.first(where:{ $0.displayID == display.id }) else {
             throw ScreenFailure("当前没有可采集的主屏，请检查显示器连接。")
         }
         let apps = content.applications + content.windows.compactMap(\.owningApplication)
         guard let own = apps.first(where:{ $0.processID == ProcessInfo.processInfo.processIdentifier }) else {
             throw ScreenFailure("无法排除 OpenGlide 自身窗口，请重新打开应用后重试。")
         }
-        return SCContentFilter(display:display,excludingApplications:[own],exceptingWindows:[])
+        return SCContentFilter(display:selected,excludingApplications:[own],exceptingWindows:[])
     }
 
     /// Returns whether the H.264 encoder is available. CUA needs only the
@@ -374,7 +491,8 @@ final class ScreenIO {
             let selected = try await filter(for:id)
             try Task.checkCancellation()
             guard generation == id else { throw CancellationError() }
-            let bounds = CGDisplayBounds(CGMainDisplayID())
+            guard display.isCurrent else { throw ScreenFailure(CaptureDisplay.changed) }
+            let bounds = display.bounds
             guard bounds.width > 1, bounds.height > 1 else { throw ScreenFailure("没有找到主显示器。") }
             let size = ScreenFrames.dimensions(bounds.size,limit:1536)
             let config = SCStreamConfiguration()
@@ -395,11 +513,12 @@ final class ScreenIO {
                         fps:video.fps,bitrateKbps:video.bitrateKbps,keyframeIntervalMs:video.keyframeIntervalMs)
                 } catch { videoIssue = error.localizedDescription }
             }
-            let output = ScreenSink(displayID:CGMainDisplayID(),encoder:encoder,size:videoSize) { [weak self] data,key,action in
+            let output = ScreenSink(display:display,encoder:encoder,size:videoSize) { [weak self] data,key,action in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == id, self.activeVideo else { return }
+                    guard self.display.isCurrent else { self.onError(CaptureDisplay.changed); return }
                     if let action, key {
-                        MossTrace.shared?.local(.frameAge, value: Int((ProcessInfo.processInfo.systemUptime - action.sampleTime) * 1000))
+                        MossTrace.shared?.local(.frameAge, value: Int(max(0, FrameReadiness.now - action.sampleTime) * 1000))
                         self.onActionFrame(action.id,data,action.fingerprint)
                     } else {
                         self.onFrame(data,key)
@@ -408,6 +527,7 @@ final class ScreenIO {
             } preview: { [weak self] data in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.generation == id else { return }
+                    guard self.display.isCurrent else { self.onError(CaptureDisplay.changed); return }
                     self.ready = true
                     self.onPreview(data)
                 }
@@ -439,6 +559,7 @@ final class ScreenIO {
                 try await Task.sleep(for:.milliseconds(50))
             }
             guard generation == id, !Task.isCancelled else { throw CancellationError() }
+            guard display.isCurrent else { throw ScreenFailure(CaptureDisplay.changed) }
             guard ready else { throw ScreenFailure("已启动采集，5 秒内未收到有效主屏画面，请重新共享。") }
             activeVideo = encoder != nil
             return activeVideo
@@ -451,9 +572,11 @@ final class ScreenIO {
     func forceKeyframe() { if activeVideo { sink?.requestKeyframe() } }
 
     /// Re-encode the latest authorized frame, including when a static display is idle.
-    func requestActionFrame(_ id: UUID) {
-        if activeVideo { sink?.requestActionFrame(id) }
+    func requestActionFrame(_ id: UUID, readiness: FrameReadiness? = nil) {
+        if activeVideo { sink?.requestActionFrame(id,readiness:readiness) }
     }
+
+    func cancelActionFrame(_ id: UUID) { sink?.cancelActionFrame(id) }
 
     func disableVideo() {
         activeVideo = false

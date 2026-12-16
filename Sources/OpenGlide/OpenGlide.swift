@@ -27,6 +27,7 @@ final class GlideApp: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var key: EventHotKeyRef?
     private var handler: EventHandlerRef?
+    private var pointerMonitors = [Any]()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         MossTrace.shared?.local(.launched)
@@ -56,6 +57,7 @@ final class GlideApp: NSObject, NSApplicationDelegate {
         s.onOverlay = { [weak self] answer, paused in
             self?.overlay.update(answer:answer,paused:paused)
         }
+        s.onPointerWatch = { [weak self] in self?.watchPointer($0) }
         s.onMark = { [weak self] p, to, label in self?.overlay.mark(p, to:to, label:label) }
         s.onClearMark = { [weak self] in self?.overlay.clearMarker() }
         s.avoidTarget = { [weak self] p, end in self?.avoid(p,end) }
@@ -65,6 +67,7 @@ final class GlideApp: NSObject, NSApplicationDelegate {
             if panel.isKeyWindow {
                 panel.orderOut(nil)
                 panel.orderFrontRegardless()
+                self?.s.panelDidMove()
             }
         }
         s.reveal = { [weak self] in self?.show() }
@@ -78,6 +81,25 @@ final class GlideApp: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         registerStop()
+    }
+
+    // AppKit delivers other apps' movement to the global monitor and our
+    // own panel's movement to the local monitor. Never consume either event.
+    private func watchPointer(_ active: Bool) {
+        for monitor in pointerMonitors { NSEvent.removeMonitor(monitor) }
+        pointerMonitors.removeAll()
+        guard active else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let observe: (NSEvent) -> Void = { [weak self] event in
+            guard let source = event.cgEvent else { return }
+            self?.s.pointerMoved(at: event.timestamp, delta: CGVector(dx: event.deltaX, dy: event.deltaY),
+                                 sourcePID: source.getIntegerValueField(.eventSourceUnixProcessID),
+                                 tag: source.getIntegerValueField(.eventSourceUserData))
+        }
+        pointerMonitors = [
+            NSEvent.addGlobalMonitorForEvents(matching: mask, handler: observe),
+            NSEvent.addLocalMonitorForEvents(matching: mask) { event in observe(event); return event }
+        ].compactMap { $0 }
     }
 
     private func registerStop() {
@@ -95,8 +117,13 @@ final class GlideApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func displaysChanged() {
-        if s.sharing || s.screenStarting { s.stop(reason: "显示器布局改变，已停止共享。请重新开始。") }
-        resize(s.compact)
+        s.displayParametersChanged()
+        if s.isReady { overlay.show() }
+        // Preserve a user-dragged or deliberately relocated toolbar. A Dock
+        // or menu change must not snap it back on top of a pending click.
+        if let area = NSScreen.screens.first?.visibleFrame, !area.contains(panel.frame) {
+            resize(s.compact)
+        }
     }
 
     @objc func show() {
@@ -119,14 +146,18 @@ final class GlideApp: NSObject, NSApplicationDelegate {
                             width:abs(a.x-b.x)+24, height:abs(a.y-b.y)+24)
         let normal = CGRect(x:safe.midX-panel.frame.width/2,y:safe.minY+14,
                             width:panel.frame.width,height:panel.frame.height)
+        guard panel.frame.intersects(target) else { return }
+        let old = panel.frame
         if normal.intersects(target) {
             panel.setFrameOrigin(CGPoint(x:normal.minX,y:safe.maxY-panel.frame.height-16))
-        } else if panel.frame.intersects(target) { panel.setFrameOrigin(normal.origin) }
+        } else { panel.setFrameOrigin(normal.origin) }
+        if panel.frame != old { s.panelDidMove() }
     }
 
     private func resize(_ compact: Bool) {
         let size = compact ? GlideRoot.small : GlideRoot.standard
         let old = panel.frame
+        defer { if panel.frame != old { s.panelDidMove() } }
         let area = NSScreen.screens.first?.visibleFrame ?? old
         if compact {
             panel.setFrame(CGRect(x: area.midX-size.width/2,y:area.minY+14,

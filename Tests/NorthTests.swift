@@ -16,6 +16,17 @@ private func reply(_ name: String, _ args: Object, count: Int = 1) throws -> Dat
     precondition(req.value(forHTTPHeaderField:"Authorization") == "Bearer fake-key" && req.timeoutInterval == 35)
     let body = try JSONSerialization.jsonObject(with:req.httpBody!) as! Object
     precondition(body["model"] as? String == "NorthCUA-Pro" && (body["tools"] as! [Object]).count == 3)
+    let functions = (body["tools"] as! [Object]).compactMap { $0["function"] as? Object }
+    let desktop = functions.first { $0["name"] as? String == "desktop" }!
+    let parameters = desktop["parameters"] as! Object
+    let fields = parameters["properties"] as! Object
+    let app = fields["app"] as! Object
+    precondition(app["type"] as? String == "string" && app["enum"] == nil)
+    for name in ["Visual Studio Code", "示例 记事本", "org.example.Sample-Editor"] {
+        let launch = try reply("desktop",["action":"open_app","app":name])
+        guard case .action(let action,_) = try NorthCUA.parse(launch,status:200) else { preconditionFailure() }
+        precondition(action.actionName == "open_app" && action.opensApplication && action.target == nil)
+    }
     let payload = String(decoding:req.httpBody!,as:UTF8.self)
     precondition(!payload.contains("fake-key") && payload.contains("data:image/jpeg;base64,") && payload.contains("打开浏览器"))
     let point = try reply("desktop",["action":"point","x":700,"y":350])
@@ -48,6 +59,8 @@ private func reply(_ name: String, _ args: Object, count: Int = 1) throws -> Dat
         reply("open_url",["url":"file:///tmp"]),
         reply("desktop.open_url",["action":"click","x":1,"y":42]),
         reply("desktop",["action":"open_app","app":"Calculator","observation":["action":"click"]]),
+        reply("desktop",["action":"open_app","app":"/Applications/Example.app"]),
+        reply("desktop",["action":"open_app","app":"https://example.org"]),
         reply("unknown",[:]),reply("desktop",["action":"type","text":"a\nb"]),
         reply("desktop",["action":"point","x":1,"y":1],count:2),
         reply("desktop",["action":"open_url","url":"file:///tmp"]),
@@ -149,6 +162,9 @@ private func reply(_ name: String, _ args: Object, count: Int = 1) throws -> Dat
     let goal = ["goal":"标出目标"]
     let point = try reply("desktop",["action":"point","x":200,"y":380])
     s.decideNorth = {_,_,_,_,_ in try NorthCUA.parse(point,status:200) }
+    s.receive("partial-marker","north_cua",goal)
+    precondition(!s.busy && marks.isEmpty)
+    socket.emit("input.transcript.done",["turn":"voice-2","text":"标出目标"])
     s.receive("marker","north_cua",goal)
     for _ in 0..<50 where s.busy { try await Task.sleep(for:.milliseconds(10)) }
     precondition(marks == [CGPoint(x:200,y:380)] && performed.count == 1)

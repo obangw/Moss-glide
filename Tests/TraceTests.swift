@@ -2,6 +2,7 @@ import Foundation
 
 @MainActor
 func testMossTrace() throws {
+    try testTraceRelaunch()
     typealias JSON = [String: Any]
     precondition((MossTrace.shared != nil) == CommandLine.arguments.contains("--moss-trace"))
     var rows = [JSON]()
@@ -84,6 +85,40 @@ func testMossTrace() throws {
     precondition(badTool["tool"] as? String == "other" && badTool["op"] == nil)
     let failure = receive("error", ["error": ["code": "PRIVATE-code", "message": "PRIVATE-detail"]])
     precondition(failure["error"] as? String == "other")
+    let aborted = receive("response.ended", ["status":"aborted","text":"PRIVATE-reply"])
+    precondition(aborted["status"] as? String == "aborted")
+    let queue = receive("error", ["error":["code":"response_queue_full","message":"PRIVATE-detail"]])
+    precondition(queue["error"] as? String == "response_queue_full")
     let closed = receive("session.closed", ["usage": ["web_search_count": 2, "details": "PRIVATE-usage"] as JSON])
     precondition(closed["web_search_count"] as? Int == 2)
+}
+
+@MainActor private func testTraceRelaunch() throws {
+    let suite = "OpenGlideTraceTest-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName:suite)!
+    let fs = FileManager.default
+    let dir = fs.temporaryDirectory.appendingPathComponent(suite,isDirectory:true)
+    try fs.createDirectory(at:dir,withIntermediateDirectories:false)
+    defer {
+        defaults.removePersistentDomain(forName:suite)
+        try? fs.removeItem(at:dir)
+    }
+    let start = Date()
+    func launch(_ args: [String] = [], _ seconds: Double = 0) -> FileHandle? {
+        MossTrace.traceOutput(arguments:args,defaults:defaults,now:start.addingTimeInterval(seconds),directory:dir)
+    }
+    let optIn = ["--moss-trace","--moss-trace-relaunch"]
+    precondition(launch() == nil && launch(["--moss-trace-relaunch"]) == nil)
+    precondition(launch(["--moss-trace"]) != nil && launch() == nil)
+    precondition(launch(optIn) != nil && launch([],601) == nil)
+    precondition(launch(optIn) != nil && launch([],-1) == nil)
+    precondition(launch(optIn) != nil)
+    let file = launch([],120)
+    precondition(file != nil && launch([],121) == nil)
+    try file?.close()
+    let urls = try fs.contentsOfDirectory(at:dir,includingPropertiesForKeys:nil)
+    precondition(urls.count == 1 && urls[0].lastPathComponent.hasPrefix("OpenGlide-trace-"))
+    let attrs = try fs.attributesOfItem(atPath:urls[0].path)
+    precondition(attrs[.posixPermissions] as? Int == 0o600)
+    print("PASS opt-in trace relaunch, private file, one-use and expiration")
 }

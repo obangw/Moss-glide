@@ -30,20 +30,40 @@ import VideoToolbox
         }
     }
 
+    let direct = MossVideoConfig.directRequest
+    precondition(direct.maxLongSide == 1280 && direct.fps == 6 && direct.bitrateKbps == 1800)
+    let standard = MossVideoConfig.request
+    precondition(standard.maxLongSide == 960 && standard.fps == 6 && standard.bitrateKbps == 1200)
+    // The outer size describes the server's sampled images. Even if it
+    // matches the request, the inner stream can select a smaller encoder.
+    let stream: [String: Any] = ["codec":"h264", "max_long_side":960, "bitrate_kbps":1200, "fps":5]
+    let reply: [String: Any] = ["stream":stream, "max_long_side":direct.maxLongSide]
+    let capped = MossVideoConfig.negotiated(["video":reply])
+    precondition(capped?.maxLongSide == 960 && capped?.bitrateKbps == 1200 && capped?.fps == 5)
+    let partial = MossVideoConfig.negotiated(["video":["stream":["codec":"h264"]]])
+    precondition(partial?.maxLongSide == 960 && partial?.bitrateKbps == 1200)
+    for preset in [standard, direct] { try testScreenEncoding(preset) }
+}
+
+private func testScreenEncoding(_ preset: MossVideoConfig) throws {
     // IOSurface and hardware encoding may be unavailable in a sandbox or CI VM.
+    let size = ScreenFrames.dimensions(CGSize(width:1920, height:1080), limit:preset.maxLongSide)
+    let width = Int(size.width), height = Int(size.height)
+    precondition(width == preset.maxLongSide && width * 9 == height * 16)
     var image: CVPixelBuffer?
     let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
-    let status = CVPixelBufferCreate(nil, 960, 540, kCVPixelFormatType_32BGRA, attributes, &image)
+    let status = CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, attributes, &image)
     guard status == kCVReturnSuccess, let image else {
         print("SKIP H.264: IOSurface unavailable (\(status))")
         return
     }
     CVPixelBufferLockBaseAddress(image, [])
-    memset(CVPixelBufferGetBaseAddress(image), 0, CVPixelBufferGetBytesPerRow(image) * 540)
+    memset(CVPixelBufferGetBaseAddress(image), 0, CVPixelBufferGetBytesPerRow(image) * height)
     CVPixelBufferUnlockBaseAddress(image, [])
     let encoder: ScreenEncoder
     do {
-        encoder = try ScreenEncoder(width: 960, height: 540, fps: 6, bitrateKbps: 1200, keyframeIntervalMs: 2000)
+        encoder = try ScreenEncoder(width:width, height:height, fps:preset.fps,
+            bitrateKbps:preset.bitrateKbps, keyframeIntervalMs:preset.keyframeIntervalMs)
     } catch {
         print("SKIP H.264: \(error.localizedDescription)")
         return
@@ -51,7 +71,7 @@ import VideoToolbox
     for frame in 0...5 {
         let finished = DispatchSemaphore(value: 0)
         let force = frame == 0 || frame == 4
-        encoder.encode(image, time: CMTime(value: Int64(frame), timescale: 6), forceKey: force) { data, key in
+        encoder.encode(image, time: CMTime(value: Int64(frame), timescale: Int32(preset.fps)), forceKey: force) { data, key in
             precondition(!force || key)
             precondition(data.count > 4 && data.starts(with: [0, 0, 0, 1]))
             let nalTypes = (0..<(data.count - 4))

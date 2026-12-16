@@ -52,7 +52,8 @@ import ScreenCaptureKit
         let expected = ScreenFingerprint(try await source.snapshot())
         let id = UUID()
         requested.append(id)
-        source.requestActionFrame(id)
+        source.requestActionFrame(id,readiness:FrameReadiness(before:expected,started:FrameReadiness.now,
+                                                               milliseconds:350, fps:6))
         for _ in 0..<40 where refreshed.count < requested.count { try await Task.sleep(for:.milliseconds(50)) }
         guard refreshed == requested else { throw NorthError("Missing or mismatched action frame.") }
         guard fingerprints.last?.resembles(expected) == true else {

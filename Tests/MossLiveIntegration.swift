@@ -172,9 +172,10 @@ private func syntheticLivePage(width: Int, height: Int, page: LivePage, titles: 
         probe.submitted = nil
         turn.received(id)
     }
+    client.followUp = { turn.followUp(after:$0) }
     client.onDesktopReplyEnded = { [weak client] completed, answer in
         guard probe.prompted, probe.call == nil, turn.pendingCall == nil, probe.page != .bottom else { return }
-        if completed, let prompt = try? turn.recovery(after:answer) {
+        if completed, let prompt = try? turn.initialPrompt(after:answer) {
             client?.requestDesktopDecision(prompt)
         } else { probe.failure = probe.page.missingResult }
     }
@@ -224,7 +225,7 @@ private func syntheticLivePage(width: Int, height: Int, page: LivePage, titles: 
         do {
             output = try await turn.step(call.args, snapshot: { snapshot }, perform: { action, _ in
                 try probe.simulate(action, arguments: call.args)
-            }, refresh: { milliseconds in
+            }, refresh: { milliseconds,_ in
                 try await Task.sleep(for: .milliseconds(milliseconds))
                 if probe.page != before {
                     // Random titles reach MOSS only as pixels. The JPEG stays local.
