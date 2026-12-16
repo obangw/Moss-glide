@@ -31,7 +31,7 @@ import AppKit
         f.call("first", click)
         try await f.waitUntil { !f.session.busy }
         precondition(watches == [true,false] && !f.session.paused && f.actions.isEmpty)
-        precondition(f.socket.actions.filter { $0 == "response.cancel" }.count == 1)
+        precondition(!f.socket.actions.contains("response.cancel"))
 
         // A new instruction works immediately, and stays interruptible while
         // waiting for the next decision after a confirmed tool result.

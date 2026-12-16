@@ -146,6 +146,21 @@ func testMoss() throws {
     first.emit("response.audio.done", interrupted)
     precondition(first.actions.last == "playback.stopped" && first.events.last?["played_audio_ms"] as? Int == 25)
 
+    var flushes = 0
+    client.onInterrupt = { flushes += 1; return 1 }
+    let drained = ["run_id":"old-audio", "turn_id":"3", "chunk_id":"c"]
+    let next = ["run_id":"new-audio", "turn_id":"4", "chunk_id":"d"]
+    first.emit("response.audio.context", drained)
+    first.onMessage?(.data(Data([0, 0])))
+    completions[2]()
+    first.emit("response.audio.context", next)
+    first.onMessage?(.data(Data([0, 0])))
+    first.emit("response.audio.stop", drained)
+    precondition(flushes == 0)
+    first.emit("response.audio.done", next)
+    completions[3]()
+    precondition(first.actions.last == "playback.completed")
+
     let baseline = first.events.count
     client.sendText("先打开日历")
     client.sendText("再切换到周视图")

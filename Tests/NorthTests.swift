@@ -149,6 +149,9 @@ private func reply(_ name: String, _ args: Object, count: Int = 1) throws -> Dat
     let goal = ["goal":"标出目标"]
     let point = try reply("desktop",["action":"point","x":200,"y":380])
     s.decideNorth = {_,_,_,_,_ in try NorthCUA.parse(point,status:200) }
+    s.receive("partial-marker","north_cua",goal)
+    precondition(!s.busy && marks.isEmpty)
+    socket.emit("input.transcript.done",["turn":"voice-2","text":"标出目标"])
     s.receive("marker","north_cua",goal)
     for _ in 0..<50 where s.busy { try await Task.sleep(for:.milliseconds(10)) }
     precondition(marks == [CGPoint(x:200,y:380)] && performed.count == 1)

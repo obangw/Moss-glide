@@ -187,7 +187,7 @@ private func syntheticLivePage(width: Int, height: Int, page: LivePage, titles: 
         }
         probe.matched = true
     }
-    client.connect(apiKey: token, instructions: MossDirect.instructions, tools: [MossDirect.tool(pointOnly: false)])
+    client.connect(apiKey: token, instructions: MossDirect.instructions, tools: [MossDirect.tool(pointOnly: false),MossDirect.waitTool])
     try await probe.wait("等待 MOSS 媒体协商超时。") { probe.video != nil }
     guard let config = probe.video else { throw ScreenFailure("未取得视频配置。") }
     let size = ScreenFrames.dimensions(CGSize(width: 960, height: 540), limit: config.maxLongSide)
@@ -224,7 +224,7 @@ private func syntheticLivePage(width: Int, height: Int, page: LivePage, titles: 
         do {
             output = try await turn.step(call.args, snapshot: { snapshot }, perform: { action, _ in
                 try probe.simulate(action, arguments: call.args)
-            }, refresh: { milliseconds in
+            }, refresh: { milliseconds,_ in
                 try await Task.sleep(for: .milliseconds(milliseconds))
                 if probe.page != before {
                     // Random titles reach MOSS only as pixels. The JPEG stays local.

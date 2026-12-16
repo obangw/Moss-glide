@@ -15,7 +15,7 @@ final class DirectFixture {
     var screenID: UInt8 = 1
     var desktop: JSON { session.desktopConfiguration.tools.first ?? [:] }
 
-    init(automatic: Bool = true, control: Bool = true, registered: Bool = true) {
+    init(automatic: Bool = true, control: Bool = true, registered: Bool = true, asyncWait: Bool = false) {
         let transport = socket
         client = MossClient { _ in transport }
         let s = session
@@ -38,7 +38,8 @@ final class DirectFixture {
         let config = s.desktopConfiguration
         client.connect(apiKey:s.key,instructions:config.instructions,tools:config.tools)
         socket.emit("session_attached")
-        socket.emit("session.updated",["tools":registered ? ["desktop"] : []])
+        let available = asyncWait ? ["desktop","wait_for_screen"] : ["desktop"]
+        socket.emit("session.updated",["tools":registered ? available : []])
         socket.emit("media.configured",["video":["stream":["codec":"h264"]]])
         s.startVideoTransfer()
     }
@@ -110,7 +111,7 @@ final class DirectFixture {
     var loads = 0
     s.loadNorthKey = { loads += 1; return "mock-north" }
     precondition(!s.needsNorthKey && s.route == .moss && s.northKey.isEmpty && !s.privacy.contains("North"))
-    precondition(s.desktopConfiguration.tools.count == 1 && s.desktopConfiguration.tools[0]["name"] as? String == "desktop")
+    precondition(s.desktopConfiguration.tools.compactMap { $0["name"] as? String } == ["desktop","wait_for_screen"])
     s.route = .north
     precondition(s.needsNorthKey && s.northKey == "mock-north" && s.privacy.contains("North"))
     precondition(s.desktopConfiguration.tools[0]["name"] as? String == "north_cua" && loads == 1)
@@ -324,7 +325,7 @@ final class DirectFixture {
     for args in [click,click,scroll,["action":"wait"]] {
         _ = try turn.begin(UUID().uuidString)
         _ = try await turn.step(args,snapshot:{Data([1])},perform:{action,_ in performed.append(action.actionName);return "sent"},
-                                refresh:{_ in ScreenFingerprint(Data([1]))},status:{_ in})
+                                refresh:{_,_ in ScreenFingerprint(Data([1]))},status:{_ in})
         turn.received(turn.pendingCall!)
     }
     precondition(performed == ["click","scroll"])

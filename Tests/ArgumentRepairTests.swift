@@ -17,7 +17,7 @@ import Foundation
             dispatched.append(action.actionName)
             if failAfterDispatch { throw DesktopAction.ArgumentFormat("simulated driver failure") }
             return "OK"
-        }, refresh: { _ in
+        }, refresh: { _,_ in
             frames += 1
             return ScreenFingerprint(Data([1]))
         }, status: { _ in })
