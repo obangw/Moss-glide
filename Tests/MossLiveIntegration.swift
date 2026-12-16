@@ -172,9 +172,10 @@ private func syntheticLivePage(width: Int, height: Int, page: LivePage, titles: 
         probe.submitted = nil
         turn.received(id)
     }
+    client.followUp = { turn.followUp(after:$0) }
     client.onDesktopReplyEnded = { [weak client] completed, answer in
         guard probe.prompted, probe.call == nil, turn.pendingCall == nil, probe.page != .bottom else { return }
-        if completed, let prompt = try? turn.recovery(after:answer) {
+        if completed, let prompt = try? turn.initialPrompt(after:answer) {
             client?.requestDesktopDecision(prompt)
         } else { probe.failure = probe.page.missingResult }
     }
@@ -187,7 +188,7 @@ private func syntheticLivePage(width: Int, height: Int, page: LivePage, titles: 
         }
         probe.matched = true
     }
-    client.connect(apiKey: token, instructions: MossDirect.instructions, tools: [MossDirect.tool(pointOnly: false),MossDirect.waitTool])
+    client.connect(apiKey: token, instructions: MossDirect.instructions, tools: [MossDirect.tool(pointOnly: false)])
     try await probe.wait("等待 MOSS 媒体协商超时。") { probe.video != nil }
     guard let config = probe.video else { throw ScreenFailure("未取得视频配置。") }
     let size = ScreenFrames.dimensions(CGSize(width: 960, height: 540), limit: config.maxLongSide)

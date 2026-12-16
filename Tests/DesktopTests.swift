@@ -17,6 +17,16 @@ import Foundation
     precondition(scroll.summary.contains("向下"))
     let open = try parse(["action": "open_app", "app": "safari"])
     precondition(open.opensApplication && !open.needsAccessibility && open.summary.contains("Safari"))
+    // Parsing an app selector must not require the app to be installed on this Mac.
+    for name in ["Terminal", "Visual Studio Code", "示例 记事本", "org.example.Sample-Editor"] {
+        let action = try parse(["action":"open_app", "app":name])
+        precondition(action.actionName == "open_app" && action.opensApplication && !action.needsAccessibility)
+    }
+    for invalid in ["", "   ", "编辑\n器", "Bad\tName", "A\u{0}B", "A\u{202E}B",
+                    "/bin/sh", "/Applications/Example.app", "../Example.app", "Apps\\Example.app",
+                    "https://example.org", "file:///Applications/Example.app", "mailto:user@example.org"] {
+        precondition((try? parse(["action":"open_app", "app":invalid])) == nil)
+    }
     let hotkey = try parse(["action": "hotkey", "key": "Cmd+F"])
     precondition(hotkey.needsAccessibility && hotkey.summary.contains("CMD+F"))
 
@@ -31,7 +41,7 @@ import Foundation
         precondition(action.opensApplication && !action.needsAccessibility && action.actionName == "open_url")
         precondition(action.target == nil && action.reviewText != nil)
         precondition(DesktopAction.webURL(action.reviewText!) != nil)
-        precondition(DesktopAction.maySubmit(role: "AXTextField", subrole: "", label: "Address bar", text: url))
+        precondition(DesktopAction.safeBrowserEntry(url))
     }
     for bad in ["https://localhost", "https://localhost./", "https://anything.localhost", "https://printer.local",
                 "https://example.lan", "https://service.internal", "https://192.168.0.1", "https://127.1/",
@@ -41,20 +51,20 @@ import Foundation
                 "file:///etc/hosts", "data:text/plain,example", "mailto:user@example.org", "http://example.org",
                 "https://" + String(repeating: "a", count: 5000) + ".org"] {
         precondition((try? parse(["action": "open_url", "url": bad])) == nil)
-        precondition(!DesktopAction.maySubmit(role: "AXTextField", subrole: "", label: "Address bar", text: bad))
+        precondition(!DesktopAction.safeBrowserEntry(bad))
     }
     precondition((try? parse(["action": "open_url", "url": "https://arxiv.org", "text": "extra"])) == nil)
-    precondition(DesktopAction.maySubmit(role: "AXComboBox", subrole: "", label: "搜索或输入网址", text: "大模型 论文"))
-    precondition(DesktopAction.maySubmit(role: "AXTextField", subrole: "AXSearchField", label: "", text: "papers"))
-    precondition(DesktopAction.maySubmit(role: "AXTextField", subrole: "", label: "Address bar", text: "arxiv.org"))
+    precondition(DesktopAction.safeBrowserEntry("大模型 论文"))
+    precondition(DesktopAction.safeBrowserEntry("papers"))
+    precondition(DesktopAction.safeBrowserEntry("arxiv.org"))
     for bad in ["", " ", "localhost", "127.0.0.1", "[::1]", "foo.local", "user@example.org", "//localhost",
                 " javascript:alert(1) ", "javascript:\nalert(1)", "abc\u{202E}def", "ftp://example.org"] {
-        precondition(!DesktopAction.maySubmit(role: "AXTextField", subrole: "", label: "Search", text: bad))
+        precondition(!DesktopAction.safeBrowserEntry(bad))
     }
     for (role, subrole, name) in [("AXTextField","AXSecureTextField","Search"), ("AXTextArea","","Search"),
                                    ("AXTextField","","New message"), ("AXComboBox","","Address bar password"),
                                    ("AXTextField","","回复"), ("AXTextField","","")] {
-        precondition(!DesktopAction.maySubmit(role: role, subrole: subrole, label: name, text: "test"))
+        precondition(!DesktopAction.isBrowserEntry(role:role,subrole:subrole,label:name))
     }
 
     let text = String(repeating: "a", count: 19) + "👨‍👩‍👧‍👦你好e\u{301}，中文输入。"
@@ -71,10 +81,24 @@ import Foundation
     for badText in ["", "yes\n", "\r", "a\t", "\u{2028}", "\u{202E}", "\u{0}", String(repeating: "a", count: 501)] {
         precondition((try? parse(["action": "type", "text": badText])) == nil)
     }
+    precondition(DesktopAction.isBrowserEntry(role:"AXTextField",subrole:"",label:"Address bar"))
+    let right = try parse(["action":"right_click","x":800,"y":690])
+    precondition(right.actionName == "right_click" && right.target != nil && right.needsAccessibility)
+    for key in ["cmd+v","cmd+c","ctrl+enter","cmd+enter","shift+return","cmd+shift+t"] {
+        let action = try parse(["action":"hotkey","key":key])
+        precondition(action.needsAccessibility && action.actionName == "hotkey")
+    }
+    for key in ["enter","return","command+enter","ctrl+enter"] {
+        let send = try parse(["action":"send_message","key":key])
+        precondition(send.isMessageSend && send.isReturnKey && send.needsAccessibility)
+    }
     let rejected: [[String: Any]] = [
         ["action": "run"], ["action": "drag", "x": 1, "y": 1],
-        ["action": "hotkey", "key": "cmd+enter"], ["action": "hotkey", "key": "cmd+v"],
-        ["action": "open_app", "app": "Terminal"], ["action": "open_app", "app": "/bin/sh"],
+        ["action":"hotkey","key":"cmd+ctrl+invalid"], ["action":"hotkey","key":"ctrl+option+."],
+        ["action":"send_message","key":"cmd+v"], ["action":"send_message","key":"enter","x":3,"y":6],
+        ["action":"send_message","key":"ctrl+enter","text":"extra"], ["action":"send_message"],
+        ["action": "open_app"], ["action": "open_app", "app": 42],
+        ["action": "open_app", "app": "Terminal", "arguments": ["extra"]],
         ["action": "click", "x": 10, "y": 5, "text": "unexpected"],
         ["action": "scroll", "x": 3, "y": 5, "lines": 31],
         ["action": "scroll", "x": 3, "y": 5, "lines": 0]

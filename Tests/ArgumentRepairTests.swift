@@ -46,7 +46,7 @@ import Foundation
     let unsafe: [JSON] = [
         ["action":"unknown","remaining":2], ["action":"type","text":"a\nb","remaining":false],
         ["action":"open_url","url":"file:///private","x":10],
-        ["action":"open_app","app":"Terminal"], ["action":"hotkey","key":"cmd+v"]
+        ["action":"open_app","app":"file:///Applications/Example.app"], ["action":"hotkey","key":"cmd+invalid"]
     ]
     for args in unsafe {
         let result = try? await run(MossDirect(), args)
@@ -76,5 +76,16 @@ import Foundation
     _ = try exhausted.recovery(after:"")
     let overBudget = try? await run(exhausted, scroll)
     precondition(overBudget == nil)
+
+    // Both direct execution modes advertise a free-form app selector.
+    for manual in [false, true] {
+        let tool = MossDirect.tool(pointOnly:false, manual:manual)
+        let parameters = tool["parameters"] as! JSON
+        let fields = parameters["properties"] as! JSON
+        let app = fields["app"] as! JSON
+        precondition(app["type"] as? String == "string" && app["enum"] == nil)
+    }
+    _ = try await run(MossDirect(), ["action":"open_app","app":"示例 记事本"])
+    precondition(dispatched == ["scroll","click","open_app"] && frames == 2)
     print("PASS bounded argument correction, safe refusals and exactly one dispatch")
 }

@@ -15,7 +15,7 @@ final class DirectFixture {
     var screenID: UInt8 = 1
     var desktop: JSON { session.desktopConfiguration.tools.first ?? [:] }
 
-    init(automatic: Bool = true, control: Bool = true, registered: Bool = true, asyncWait: Bool = false) {
+    init(automatic: Bool = true, control: Bool = true, registered: Bool = true) {
         let transport = socket
         client = MossClient { _ in transport }
         let s = session
@@ -38,7 +38,7 @@ final class DirectFixture {
         let config = s.desktopConfiguration
         client.connect(apiKey:s.key,instructions:config.instructions,tools:config.tools)
         socket.emit("session_attached")
-        let available = asyncWait ? ["desktop","wait_for_screen"] : ["desktop"]
+        let available = ["desktop"]
         socket.emit("session.updated",["tools":registered ? available : []])
         socket.emit("media.configured",["video":["stream":["codec":"h264"]]])
         s.startVideoTransfer()
@@ -111,7 +111,7 @@ final class DirectFixture {
     var loads = 0
     s.loadNorthKey = { loads += 1; return "mock-north" }
     precondition(!s.needsNorthKey && s.route == .moss && s.northKey.isEmpty && !s.privacy.contains("North"))
-    precondition(s.desktopConfiguration.tools.compactMap { $0["name"] as? String } == ["desktop","wait_for_screen"])
+    precondition(s.desktopConfiguration.tools.compactMap { $0["name"] as? String } == ["desktop"])
     s.route = .north
     precondition(s.needsNorthKey && s.northKey == "mock-north" && s.privacy.contains("North"))
     precondition(s.desktopConfiguration.tools[0]["name"] as? String == "north_cua" && loads == 1)
@@ -123,6 +123,12 @@ final class DirectFixture {
     do {
         let f = DirectFixture()
         defer { f.session.stop() }
+        let media = f.socket.events.first { $0["action"] as? String == "media.configure" }
+        let video = media?["video"] as! JSON
+        let stream = video["stream"] as! JSON
+        precondition(video["interval_ms"] as? Int == 200 && f.client.videoSampleMilliseconds == 200)
+        precondition(video["max_long_side"] as? Int == 1280 && stream["max_long_side"] as? Int == 1280)
+        precondition(stream["fps"] as? Int == 6)
         let update = f.socket.events.first { $0["action"] as? String == "session.update" }!["session"] as! JSON
         let body = String(decoding:try JSONSerialization.data(withJSONObject:update),as:UTF8.self)
         precondition(!body.lowercased().contains("north") && !body.contains("moss-synthetic"))
@@ -142,7 +148,7 @@ final class DirectFixture {
         // A normal heartbeat and a late keyframe from a different action must not unlock the result.
         f.client.sendVideo(Data([3]),keyFrame:true)
         f.actionFrame(UUID(),Data([4]))
-        f.socket.sentCallbacks.removeFirst()()
+        precondition(f.socket.sentCallbacks.isEmpty)
         try await Task.sleep(for:.milliseconds(55))
         precondition(f.outputs.count == initial)
         f.screenID = 2
@@ -371,7 +377,7 @@ final class DirectFixture {
         f.acknowledge()
         precondition(f.replies == 1 && f.actions == ["open_url"])
         f.socket.emit("conversation.item.created",["item":firstResult])
-        precondition(f.session.connectionTitle.contains("等续答"))
+        precondition(f.session.connectionTitle.contains("等下一步"))
         let continuation = f.socket.events.last!["response"] as! JSON
         precondition(Set(continuation.keys) == ["call_ids"])
         f.call("open-list",start,response:"same") // duplicate summary after receipt
@@ -413,14 +419,27 @@ final class DirectFixture {
         f.acknowledge()
         f.startReply("progress",fromRequest:true)
         f.endReply("progress","我打开了网页，稍等。")
-        let second = f.socket.events.last!["response"] as! JSON
-        precondition((second["instructions"] as? String)?.contains("scroll") == true)
-        f.startReply("last",fromRequest:true)
-        f.endReply("last","稍等。")
+        // The initial missed query and a later unfulfilled scroll are
+        // distinct. The ended run must not send input, but the goal lives.
         f.call("too-late",scroll)
-        precondition(f.replies == 3 && !f.session.busy && f.actions == ["open_url"])
-        precondition(f.session.currentActivity.isEmpty)
-        precondition(f.session.transcript.contains { $0.text.contains("已停止重试") })
+        precondition(f.replies == 2 && !f.session.busy && f.actions == ["open_url"])
+        precondition(!f.session.currentActivity.isEmpty)
+        try await f.waitUntil { f.replies == 3 }
+        let decision = f.socket.events.last!["response"] as! JSON
+        precondition(decision["instructions"] != nil && decision["call_ids"] == nil)
+        f.startReply("continue-scroll",fromRequest:true)
+        f.call("local-scroll",scroll)
+        try await f.waitUntil { f.frames.count == 2 }
+        f.screenID = 3
+        f.actionFrame(f.frames[1],Data([2]))
+        f.socket.sentCallbacks.removeFirst()()
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        f.call("verified",finish)
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        precondition(f.actions == ["open_url","scroll"] && f.replies == 5 && f.session.currentActivity.isEmpty)
+        precondition(!f.session.transcript.contains { $0.text.contains("已停止重试") })
         precondition(!f.session.transcript.contains { $0.text.contains(query) })
     }
 

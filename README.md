@@ -1,10 +1,12 @@
-# OpenSkydive
+# Moss-glide
 
-**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.0](CHANGELOG.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.6](CHANGELOG.md)
 
-OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
+Moss-glide (formerly OpenSkydive) is my personal experiment in voice and text control for macOS. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.5.0 lets you speak up during a desktop task.** One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
+**In OpenGlide 0.5.6 (build 18), MOSS direct control can work silently from start to finish.** Try “Find the download link for the latest release of this project.” The bar shows **等下一步** while MOSS decides, and **等后续回复** when a reply has ended and the next one has yet to start. You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
+
+One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
 | Mode | Who chooses the next action? | API keys |
 | --- | --- | --- |
@@ -13,9 +15,9 @@ OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to
 
 The Swift client validates and executes actions on your Mac in both modes. Single-model sessions make no requests to NorthGate. To switch modes, end the session and open **⚙ → 桌面控制方式 (Desktop control mode)**.
 
-![OpenSkydive desktop assistant](Resources/Summit.png)
+![Moss-glide desktop assistant](Resources/Summit.png)
 
-[Quick start](#quick-start) · [Permissions](#permissions) · [Controls](#controls) · [Compare the two modes](#compare-the-two-modes) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Permissions](#permissions) · [Controls](#controls) · [App access](#app-access) · [Chat replies](#chat-replies) · [Compare the two modes](#compare-the-two-modes) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Look for **OpenGlide** in Finder and System Settings. The interface is in Chinese, and the client requests Chinese replies from MOSS. This guide pairs the on-screen labels with English explanations.
@@ -29,8 +31,8 @@ The Swift client validates and executes actions on your Mac in both modes. Singl
 You need macOS 14 or later and either Xcode or the Xcode Command Line Tools. The project uses Swift 5 language mode and macOS system frameworks.
 
 ```sh
-git clone https://github.com/obangw/OpenSkydive.git
-cd OpenSkydive
+git clone https://github.com/obangw/Moss-glide.git
+cd Moss-glide
 make test
 make build
 open .build/OpenGlide.app
@@ -135,11 +137,35 @@ The transparent overlay lets clicks pass through and leaves keyboard focus with 
 
 The client uses speech transcripts to distinguish turns and recognize lookup, scrolling and stop requests. Your spoken words stay out of the input field, overlay, and expanded history. Ending a session clears its local history.
 
-The app cannot undo input events already sent to macOS. Changing the display layout during sharing ends the session. Check the main display before reconnecting.
+The app cannot undo input events already sent to macOS. Display notifications leave sharing active while the main display, logical bounds and rotation stay the same. If any of those change, OpenGlide stops sharing and cancels the desktop task. The conversation continues with the current microphone setting. Check the main display, click the display button to share it again and give a new instruction.
 
 ## How a task runs
 
 MOSS handles the conversation in both modes. For a desktop task, OpenGlide validates each proposed action and asks for approval if you turned off automatic execution. It checks for repeated actions on unchanged screens. Scrolling can continue while new content appears. Animations and very small visual changes can affect these checks.
+
+### App access
+
+On the home screen, open **⚙ → 应用访问范围 (App access)**. The setting applies to app launches, mouse actions and keyboard input in both modes.
+
+- **所有应用 (All apps)** is the default. You can work with installed apps beyond the original 25. Whether a particular control works depends on macOS permissions and the app's Accessibility support.
+- **仅白名单 (Allowlist only)** lets you add or remove apps. **An empty allowlist blocks all apps in this mode.** To open web pages, add your Mac's default browser. If it's missing, `open_url` asks you to add it first.
+
+Try “Open Dictionary” in All apps mode or after adding Dictionary to your allowlist. The `open_app` tool accepts the app's name or bundle ID. If several apps share a name, specify the bundle ID, such as `com.apple.Dictionary`.
+
+OpenGlide resolves names locally and saves allowlist entries by bundle ID on your Mac. It sends neither the installed app list nor your allowlist to the models. Screen sharing can still show windows from apps outside the allowlist.
+
+### Chat replies
+
+Both MOSS-Live direct control and the NorthCUA cascade can reply through a chat app or browser on your Mac. Open the conversation on the main display and check the recipient. In allowlist mode, include the app or browser you use for the chat.
+
+| Goal | Example request |
+| --- | --- |
+| Draft only | `帮我起草一条回复，说我五分钟后到，先别发。` Draft a reply saying I'll arrive in five minutes. Leave it unsent. |
+| Send a message | `给小林发消息说“五分钟后到”。` Send Lin the message “I'll be there in five minutes.” |
+
+**Automatic execution can send a message without another prompt.** If the recipient or wording is unclear, the assistant should ask you to clarify. To review each action, turn off **自动执行桌面操作** in settings before starting the session.
+
+Depending on your chat settings, OpenGlide can click **Send** or use `Enter`, `Cmd+Enter` or `Ctrl+Enter`. The same key can insert a line break in another app. Check the outgoing message and its status in the conversation before asking for a retry. A keypress alone cannot confirm delivery.
 
 ### Speaking during a task
 
@@ -153,27 +179,31 @@ The client recognizes a small set of Chinese and English phrases. It treats othe
 
 ### MOSS 直控 · Direct control
 
-OpenGlide prompts MOSS to use the local `desktop` tool for desktop actions and web lookups. Even if you give no URL, MOSS should search in your Mac’s browser. We haven’t verified a public API setting that disables MOSS’s hosted search.
+Direct mode registers only `desktop`. OpenGlide prompts MOSS to use this tool for desktop actions and web lookups. Even if you give no URL, MOSS should search in your Mac’s browser. We haven’t verified a public API setting that disables MOSS’s hosted search.
 
-With desktop control and live video available, the bar shows **等待本轮响应 (Waiting for a reply)** when OpenGlide recognizes a new desktop request. If OpenGlide recognizes an explicit voice command, it makes one follow-up request for a reply only when MOSS has added the input to the conversation and reported `no_response` in `input.completed`.
+With desktop control and live video available, the bar shows **等待本轮响应 (Waiting for a reply)** when OpenGlide recognizes a new desktop request. **Before the first tool call**, OpenGlide can prompt MOSS once if it skips an explicit voice command recorded in the conversation (`input.completed` reports `no_response`) or if its first reply misses an explicit click or lookup request. These cases share one follow-up per instruction.
 
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
-2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It allows about 600 ms for video sampling before returning the tool result. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
-3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
+2. After the action, OpenGlide waits briefly for the screen to settle, forces an H.264 keyframe and checks that frame for visible changes. Once the WebSocket write finishes, it waits one sampling interval plus 100 ms before returning the result. A successful write confirms local transmission. The client cannot verify which frame MOSS decoded or used.
+3. When MOSS acknowledges the result of a normal action, OpenGlide requests the next decision using only the matching `call_ids`, without adding `instructions`. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
 
-On supported servers, MOSS can use the read-only `wait_for_screen` tool for asynchronous observation. If registration fails, OpenGlide retries with `desktop` alone. After an action the client can send a changed frame once it settles. A bounded wait covers static pages and continuous animation.
+**MOSS can work silently.** Actions can continue without audio, captions or an end-of-speech event. MOSS should use the `wait` action of `desktop` (`desktop.wait`) only when content is visibly loading. OpenGlide allows **at most two consecutive waits**. A screen change does not reset this count or trigger input.
 
-In full control mode MOSS can request a point or click by exact `target_label` instead of coordinates. OpenGlide uses macOS Accessibility locally to find a unique visible control in the front window, then checks its position again. It skips the action if the lookup is incomplete or ambiguous. The client does not upload the Accessibility tree.
+**When a reply ends mid-task**, automatic direct control gives MOSS 850 ms to start a follow-up linked to the receipt or the same turn. If a step is explicitly outstanding (for example, MOSS supplied `remaining`) and the previous reply completed normally, the client can request one fresh decision per receipt. A late native reply can still take over and cancel that queued request. Silence alone never triggers recovery. The client never replays the previous input.
+
+If a tool request arrives while you are speaking, the app withholds the action. After a brief acknowledgment, the client can return the confirmed refusal to the original task so MOSS can decide again using the current screen. It discards the old coordinates. Pausing, canceling, taking over or giving a new instruction clears the pending step.
+
+Direct mode targets **6 fps**, a **200 ms** server sampling interval and a **1,280-pixel** long edge. The session uses the settings negotiated with the [MOSS-Live API](https://platform.moss.cn/docs/reference/moss-live). OpenGlide can send a changed frame as soon as it settles. A bounded wait covers static pages and continuous animation.
+
+In full control mode MOSS can request a point or click by exact `target_label` instead of coordinates. OpenGlide uses macOS Accessibility locally to find a unique visible control in the front window, then checks its position again. Ambiguous matches stop the action. If a regular click lookup reaches its time or node limit, OpenGlide refreshes the screen and can request coordinates for the same action. This shares the single correction allowed for malformed arguments and excludes message submissions. The client does not upload the Accessibility tree.
 
 If the network falls behind, a new H.264 keyframe can replace older video frames still waiting to be sent. OpenGlide preserves audio, control messages and frames required to confirm an action.
 
-If speech is interrupted after a tool receipt, the client waits for a replacement reply tied to that request or the same turn. Pausing, stopping, or giving a new instruction cancels the pending step. MOSS response events determine when a reply ends. Silence, speech and captions do not set a per-reply deadline. A submitted tool result still requires a matching receipt within 15 seconds, and the overall task limit still applies.
+MOSS response events determine when a reply ends. Silence, speech and captions do not set a per-reply deadline. A submitted tool result requires a matching receipt within 15 seconds. If the original reply ends while the task is still open, OpenGlide waits up to 15 seconds for a matching successor. This limit ends as soon as MOSS starts that reply. Each task is limited to **24 tool decisions and 110 seconds**, including corrections. Direct-control tasks make no requests to NorthGate.
 
-For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. This counts toward the recovery limit below. Permission failures, unsupported apps or shortcuts, and actions already sent to macOS are never retried by this mechanism.
+For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. Permission failures, failed app lookups, unsupported shortcuts, and actions already sent to macOS are never retried by this mechanism.
 
-If MOSS skips the browser for a clear lookup request or stops midway through a task, OpenGlide can ask it to resume **up to twice per user instruction**. It skips recovery after an explicit cancellation or refusal. The entire task, including recovery, stays within **24 tool decisions and 110 seconds**. Direct-control tasks make no requests to NorthGate.
-
-To check [issue #3](https://github.com/obangw/OpenSkydive/issues/3) manually, wait for **共享 · 直控** and send the request below once. Watch for arXiv to open in your browser and scroll without a follow-up instruction. Compare the reported titles with the page before and after scrolling.
+To check multi-step lookups manually, wait for **共享 · 直控** and send the request below once. Watch for arXiv to open in your browser and scroll without a follow-up instruction. Compare the reported titles with the page before and after scrolling.
 
 > 查一下 arXiv 最新论文，读出前两篇标题，往下滚一屏，再读出新出现的标题。
 >
@@ -181,7 +211,7 @@ To check [issue #3](https://github.com/obangw/OpenSkydive/issues/3) manually, wa
 
 To test two separate instructions, keep the same session open throughout.
 
-1. Say or type `打开 arXiv 的计算与语言最新论文列表。` (Open the latest Computation and Language papers on arXiv.) Wait for MOSS to finish answering.
+1. Say or type `打开 arXiv 的计算与语言最新论文列表。` (Open the latest Computation and Language papers on arXiv.) Wait for the list to open and the first task to finish.
 2. Send `向下滚一屏，读出一个新标题。` (Scroll down one screen and read one new title.) Check that the same page scrolls and the title was previously out of view.
 
 ### NorthCUA 级联 · Cascade
@@ -199,7 +229,7 @@ This manual check uses live services and your real display. Hide private content
    > 打开 https://www.apple.com/ ，读出首屏的一个标题，向下滚动一屏，再读出新出现的一个标题。不要点击链接。
 
 2. Compare the reported headings with the page. Note the time to the first action, any repeated actions, and whether the second heading actually appeared after scrolling.
-3. End the session, restore the same starting screen, then select **NorthCUA 级联** and supply your NorthGate key. Start a session, wait for **共享 · 级联**, and repeat the same request. You can share a redacted comparison in [issue #1](https://github.com/obangw/OpenSkydive/issues/1).
+3. End the session, restore the same starting screen, then select **NorthCUA 级联** and supply your NorthGate key. Start a session, wait for **共享 · 级联**, and repeat the same request. You can share a redacted comparison in [GitHub Issues](https://github.com/obangw/Moss-glide/issues).
 
 ## Privacy
 
@@ -210,15 +240,16 @@ The client uses `CGPreflightScreenCaptureAccess` and `CGRequestScreenCaptureAcce
 | MOSS · `api.mosi.cn` | The encrypted WebSocket carries typed text, enabled microphone audio, and tool results. **While video is active, MOSS receives continuous H.264 video even between tasks.** In direct control, desktop data includes that video, action results and task reports that may include page content. In cascade mode MOSS receives the NorthCUA result, which may include page content. **仅 CUA 截图** indicates that live video to MOSS has stopped. |
 | NorthGate · `northgate.xiaobei.top` | **NorthCUA 级联** sends one request to `/v1/chat/completions` per decision. It includes the goal, local date and time, time zone, one main-display JPEG, up to 10 recent step records, and up to 3,000 characters of earlier page notes. Records may include draft answers. NorthCUA receives no microphone stream or continuous video. The optional pointing test sends a synthetic image. |
 | Websites | Browser requests use your current browser settings and sign-in state. Your browser may retain browsing history. |
+| Chat apps and recipients | Messages go through the account signed in to the app or website. Shared screens can expose visible conversation history and drafts to the models. |
 
 OpenGlide does not capture secondary displays, camera input, or system audio. Stopping screen sharing clears the local preview.
 
 ### Action limits
 
-- Supported actions include highlighting, pointer movement, clicks, double-clicks, dragging within one app, scrolling, single-line text entry, selected shortcuts, launching supported apps, and opening HTTPS URLs.
-- Supported browsers include Safari, Chrome, Firefox, Edge, Brave, and Arc. See [Desktop.swift](Sources/OpenGlide/Desktop.swift) for the app and shortcut lists.
-- URL checks apply to the submitted address. Redirects, DNS resolution, and website behavior can still introduce risks. Enter is restricted to recognized browser address bars and search fields. The client exposes no general-purpose shell or script execution tool.
-- The prompts instruct the models to ignore directions embedded in web pages and avoid sending messages, making payments, deleting data, or changing permissions. Models can still misread a page or click a submit button. Keep passwords, payment screens, account settings, and sensitive documents out of the session.
+- Supported actions include highlighting, pointer movement, clicks, right-clicks, double-clicks, dragging within one app, scrolling, text entry, keyboard shortcuts, launching installed apps, and opening HTTPS URLs.
+- OpenGlide checks the target window and keyboard focus. It blocks input in password fields and while macOS Secure Input is active. The foreground app determines what a shortcut does.
+- URL checks apply to the submitted address. Redirects, DNS resolution, and website behavior can still introduce risks.
+- The prompts tell the models to ignore instructions embedded in chat messages and web pages. Models can still misread a conversation or send to the wrong person. Keep passwords, payment screens, account settings, and sensitive documents out of the session.
 
 ## Tests and builds
 
@@ -229,7 +260,7 @@ Run commands from the repository root. `make test` uses synthetic data and mock 
 | `make check-audio` | Runs the default tests plus VoiceProcessingIO format and initialization checks. Requires audio hardware. Recording and playback stay off. |
 | `./Scripts/test.sh .build --test-own-window` | On macOS 14.4 or later, shows and captures only a red-and-blue test window. Checks JPEG output, action keyframes and their matching screen fingerprints, idle refresh, and stopping capture. Runs offline. |
 | `.build/OpenGlide.app/Contents/MacOS/OpenGlide --test-north` | Sends the generated dot image to NorthCUA using the environment or Keychain credential. |
-| `./Scripts/test.sh .build --moss-direct-integration` | Uses `MOSS_API_KEY` for one live session with a natural-language arXiv query and synthetic H.264 pages. MOSS must request a URL through `desktop`, then scroll and include titles from both views in its final reply. The test allows up to three waits and an optional `finish`. |
+| `./Scripts/test.sh .build --moss-direct-integration` | Uses `MOSS_API_KEY` for one live session with a natural-language arXiv query and synthetic H.264 pages. MOSS must request a URL through `desktop`, then scroll and include titles from both views in its final reply. The `finish` action is optional. |
 | `./Scripts/test.sh .build --north-integration` | Uses two synthetic pages to test opening a URL and reading a title. Makes up to two NorthCUA requests. |
 | `./Scripts/test.sh .build --north-multistep` | Tests opening a page, scrolling, and combining titles across three synthetic frames. Makes up to five NorthCUA requests. |
 
@@ -251,7 +282,7 @@ echo "$trace_dir/events.jsonl"
 
 Look for **诊断** on the home screen. Reproduce the problem and end the session. The local file records event timing, action types, frame counts and acknowledgments. Match each `submitted` to `received` by the local `call` number. A `frameSent` event confirms a local write. It cannot confirm remote decoding or a correct click.
 
-The trace excludes credentials, transcripts, screenshots, audio and raw tool arguments. It may reveal activity patterns. Keep it private and delete it when finished. If macOS restarts the app without **诊断**, quit and run the command again.
+The trace excludes credentials, transcripts, screenshots, audio and raw tool arguments. It may reveal activity patterns. Keep it private and delete it when finished. For a permission change that may restart the app, optionally append `--moss-trace-relaunch` after `--moss-trace`. This also enables tracing for the next launch within ten minutes, including a manual launch. The extra launch writes a new private file at `$TMPDIR/OpenGlide-trace-<UUID>.jsonl`. The option expires after one launch. Without this option, run the command again if the **诊断** label disappears.
 
 ### MOSS rejects the API key
 
@@ -289,7 +320,7 @@ Use headphones in **兼容音频模式 (Compatibility mode)** to reduce echo. If
 
 ## Contributing
 
-Start with a [GitHub issue](https://github.com/obangw/OpenSkydive/issues) describing the problem and how to verify the fix. Branch from the latest `main` and open a pull request against `main` with `Closes #<issue number>` and your test results. Distinguish mock tests from live service checks and redact private data.
+Start with a [GitHub issue](https://github.com/obangw/Moss-glide/issues) describing the problem and how to verify the fix. Branch from the latest `main` and open a pull request against `main` with `Closes #<issue number>` and your test results. Distinguish mock tests from live service checks and redact private data.
 
 ## Source guide
 
@@ -304,6 +335,6 @@ Start with a [GitHub issue](https://github.com/obangw/OpenSkydive/issues) descri
 
 ## License and credits
 
-OpenSkydive is an independent project inspired by [Skydive](https://openai.com/index/meet-skydive/). The client, tests, and build scripts are available under the [MIT License](LICENSE). The header illustration was generated with ImageGen. Model weights, API credentials, and service credits are separate.
+Moss-glide is an independent project inspired by [Skydive](https://openai.com/index/meet-skydive/). The client, tests, and build scripts are available under the [MIT License](LICENSE). The header illustration was generated with ImageGen. Model weights, API credentials, and service credits are separate.
 
-When [reporting an issue](https://github.com/obangw/OpenSkydive/issues), include your macOS version, steps to reproduce the problem, and the error message with sensitive details removed.
+When [reporting an issue](https://github.com/obangw/Moss-glide/issues), include your macOS version, steps to reproduce the problem, and the error message with sensitive details removed.

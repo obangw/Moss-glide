@@ -2,6 +2,10 @@ import AppKit
 
 @main struct Runner {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--test-app-lookup") {
+            try await testInstalledApplicationLookup()
+            return
+        }
         if CommandLine.arguments.contains("--moss-direct-integration") {
             do { try await testMossLiveDirectIntegration() }
             catch { print(error.localizedDescription); exit(1) }
@@ -31,8 +35,15 @@ import AppKit
         try testMossTrace()
         print("PASS MOSS trace filtering, redaction and call correlation")
         try testDesktop()
+        try testDesktopShortcuts()
+        try testApplicationAccess()
         try testSemanticTarget()
         try testFrameReadiness()
+        try await testClickGesture()
+        try await testDisplayContinuity()
+        try await testActionFrameRetry()
+        try await testVoiceClick()
+        try await testLabelSearchLimit()
         print("PASS desktop validation")
         try testMedia()
         print("PASS media (see above for hardware skips)")
@@ -43,10 +54,17 @@ import AppKit
         try await testMossDirect()
         try await testArgumentRepair()
         try await testDecisionContinuity()
+        try await testInterleavedResponses()
+        try await testGoalContinuation()
+        try await testSilentDesktopGoal()
+        try await testNativeContinuation()
+        try await testHeldCall()
+        try await testCompletedStepRecovery()
         try await testPointerTakeover()
         try await testDuplexVoice()
         try await testNorthDuplex()
         try await testDuplexBoundaries()
+        try await testMessageDelivery()
         print("PASS screen comparison, long scroll, alternate actions, stale frames, recovery, cancellation")
         try await testNorth()
         try await testAutomatic()

@@ -152,14 +152,12 @@ import AppKit
             continue
         }
 
-        precondition(f.replies == 2)
-        let request = f.socket.events.last!
-        let decision = request["response"] as! JSON
-        precondition(decision["interrupt"] as? Bool == false && decision["instructions"] is String)
-        precondition(decision["call_ids"] == nil)
-        precondition((request["event_id"] as? String) != (old["client_event_id"] as? String))
-        f.startReply("resume", fromRequest:true)
-        f.socket.emit("response.created", ["run_id":"late", "turn_id":"1", "kind":"speech"])
+        // A progress question may speak but cannot enqueue another
+        // instructions reply on top of the existing tool receipt.
+        precondition(f.replies == 1)
+        var resume = old
+        resume["run_id"] = "resume"
+        f.socket.emit("response.created",resume)
         f.call("late-owner", click, run:"late")
         f.call("late-status", click, run:"progress")
         precondition(!f.session.busy && f.actions == prior)
@@ -181,7 +179,7 @@ import AppKit
         f.endReply("quick", "两篇。")
         precondition(f.client.holdingDesktop)
         f.socket.emit("input.completed", ["turn":2, "outcome":"response", "run_id":"quick"])
-        precondition(!f.client.holdingDesktop && f.replies == 2)
+        precondition(!f.client.holdingDesktop && f.replies == 1)
     }
 
     // Physical takeover suppresses desktop actions and leaves the playing

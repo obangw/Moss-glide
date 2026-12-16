@@ -106,7 +106,9 @@ struct NorthLoop {
                 waits = unchanged ? waits + 1 : 0
                 guard waits <= 3 else { return progress.partial("多次等待后页面仍无变化，请检查页面是否可用。") }
                 progress.history.append("\(step). " + (unchanged ? "等待后画面仍相同，请尝试其他可行路径。" : "等待后画面有变化，请继续核对。"))
-            case let .action(action, detail):
+            case let .action(command, detail):
+                let action = try await command.resolvingTarget()
+                try check()
                 if progress.attempts.wouldReplay(action, on:screen) {
                     repairs += 1
                     guard repairs <= 2 else {
@@ -132,7 +134,14 @@ struct NorthLoop {
                 report("复查")
                 // Poll locally for a delayed page update before asking NorthCUA
                 // again. An unchanged frame is evidence, not proof of failure.
-                let intervals = action.isPoint ? [180] : (action.opensApplication ? [850,650,1100] : [390,420,750])
+                let intervals: [Int]
+                if action.isPoint { intervals = [180] }
+                else if action.opensApplication { intervals = [850,650,1100] }
+                else if action.target != nil && !action.isMessageSend {
+                    // Look once after a 5–6 fps capture interval. Keep the same
+                    // later checkpoints and overall budget on slow pages.
+                    intervals = [210,180,420,750]
+                } else { intervals = [390,420,750] }
                 for ms in intervals {
                     (jpeg, screen) = try await observe(after:ms)
                     if !before.resembles(screen) { break }
@@ -143,7 +152,8 @@ struct NorthLoop {
                     stalls = 0
                     repairs = 0
                 } else { stalls += 1 }
-                let feedback = action.isPoint ? "已标注，继续处理其他要求。" :
+                let feedback = action.isMessageSend ? MessageDelivery.verification :
+                    action.isPoint ? "已标注，继续处理其他要求。" :
                     (changed ? "画面已变化，核对结果并继续剩余目标。" : "画面暂无明显变化。先核对焦点或加载状态，避免重复该操作。")
                 progress.history[progress.history.count-1] = "\(step). \(detail) → \(actual) · \(feedback)"
             }
