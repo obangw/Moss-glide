@@ -374,7 +374,7 @@ final class DirectFixture {
         f.acknowledge()
         precondition(f.replies == 1 && f.actions == ["open_url"])
         f.socket.emit("conversation.item.created",["item":firstResult])
-        precondition(f.session.connectionTitle.contains("等续答"))
+        precondition(f.session.connectionTitle.contains("等下一步"))
         let continuation = f.socket.events.last!["response"] as! JSON
         precondition(Set(continuation.keys) == ["call_ids"])
         f.call("open-list",start,response:"same") // duplicate summary after receipt

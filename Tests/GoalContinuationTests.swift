@@ -100,3 +100,47 @@ import Foundation
     }
     print("PASS goal checks after spoken updates, single clicks, clarification, takeover and cancellation")
 }
+
+/// One user goal. No assistant audio, transcript or response.ended at any
+/// point. The only response.create requests must carry confirmed call IDs.
+@MainActor func testSilentDesktopGoal() async throws {
+    typealias JSON = MossClient.JSON
+    for asynchronous in [false,true] {
+        let f = DirectFixture(asyncWait:asynchronous)
+        defer { f.session.stop() }
+        f.firstFrame()
+        f.socket.emit("input.transcript.done",["turn":1,"text":"找到文档里的安装说明"])
+        f.socket.emit("response.created",["turn_id":1,"run_id":"one","kind":"speech"])
+        f.socket.emit("input.completed",["turn":1,"outcome":"response","run_id":"one"])
+        let steps: [JSON] = [
+            ["action":"click","x":120,"y":200], ["action":"wait"],
+            ["action":"click","x":610,"y":720], ["action":"type","text":"安装"],
+            ["action":"finish","result":"已定位安装说明。"]
+        ]
+        for (index, args) in steps.enumerated() {
+            let id = "silent-\(index)"
+            if asynchronous && index == 1 {
+                f.socket.emit("response.function_call_arguments.done",
+                    ["name":"wait_for_screen","call_id":id,"response_id":"observation",
+                     "task_id":"page","revision":1,"execution_mode":"async_query","arguments":"{}"])
+            } else {
+                f.call(id,args,response:"desktop")
+            }
+            if index < steps.count - 1 {
+                try await f.waitUntil { f.frames.count == index + 1 }
+                f.screenID += 1
+                f.actionFrame(f.frames[index],Data([f.screenID]))
+                f.socket.sentCallbacks.removeFirst()()
+            }
+            try await f.waitUntil { !f.session.busy }
+            precondition(f.outputs.last?["call_id"] as? String == id && f.replies == index)
+            f.acknowledge()
+            let next = f.socket.events.last!["response"] as! JSON
+            precondition(f.replies == index + 1 && Set(next.keys) == ["call_ids"])
+            precondition(next["call_ids"] as? [String] == [id])
+        }
+        precondition(f.actions == ["click","click","type"] && f.session.currentActivity.isEmpty)
+        precondition(!f.session.transcript.contains { $0.author == .moss })
+    }
+    print("PASS silent desktop goal through sync and async waits, no narration or turn-end gate")
+}

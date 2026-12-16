@@ -4,6 +4,7 @@
 
 ## OpenGlide 0.5.4 · 2026-12-16
 
+- MOSS chooses when to speak. Actions can continue silently after each receipt. The control bar shows **等下一步** while MOSS decides what to do next.
 - Fixed a stall when MOSS returned to the original desktop response after waiting for a page to load. The next call still requires the matching observation receipt and a new call ID on the active run.
 - When a spoken update follows an intermediate click, OpenGlide can ask MOSS to check the latest screen against the goal even if it omitted the next step. This shares the existing two recovery requests per instruction. Explicit completion, blockers and manual takeover stop the task.
 

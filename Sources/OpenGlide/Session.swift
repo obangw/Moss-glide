@@ -785,7 +785,7 @@ final class Session: ObservableObject {
 
     private func awaitDecision(_ turn: MossDirect) {
         MossTrace.shared?.local(.waitingReply, value: turn.steps)
-        activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · 等续答")
+        activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · 等下一步")
         watchdog?.cancel()
         // Only server events decide when a response ends. Speech, silence
         // and captions do not start or extend a separate decision timer.
