@@ -365,7 +365,7 @@ final class Session: ObservableObject {
                 if completed, self.mode == .live, self.hasUserInput, !self.paused, self.control,
                    self.sharing, self.screenPhase == .sent, self.desktopAvailable,
                    let prompt = try turn.recovery(after:answer) {
-                    self.log("还有未完成的本机步骤，已请求 MOSS 核对屏幕并继续。", .system)
+                    self.log("已请求 MOSS 对照最新画面核实任务，继续未完成的步骤。", .system)
                     self.awaitDecision(turn)
                     self.socket?.requestDesktopDecision(prompt)
                     return

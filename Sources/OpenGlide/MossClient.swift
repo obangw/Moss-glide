@@ -61,6 +61,9 @@ final class MossClient {
         var eligible: Bool
         var requested = false
         var called = false
+        // An async observation can have its own response ID while the
+        // synchronous desktop stream stays open on this speech run.
+        var desktopResponse: String?
         var answer = ""
         var turn: String?
     }
@@ -857,8 +860,10 @@ final class MossClient {
         // An async effect can close its spoken turn while the tool is still
         // running. Only consume a spoken answer from *after* its receipt.
         if !reply.called || (state.sameRunReady && (!completed || !reply.answer.isEmpty)) {
-            state.continuation = nil
             onDesktopReplyEnded?(completed,reply.answer)
+            // A goal check still belongs to the confirmed call. A cancellation
+            // can withdraw it right up until a fresh tool takes ownership.
+            if !state.awaitingDecision { state.continuation = nil }
         }
         state.sameRunReady = false
     }
@@ -968,7 +973,10 @@ final class MossClient {
             }
             let response = item["response_id"] as? String ?? responseID
             let reused = response.map { !$0.isEmpty && state.desktopResponses.contains($0) } ?? false
-            let current = state.sameRunReady && response == state.desktopAction?.response
+            let afterObservation = name == "desktop" && state.desktopReply?.called == true
+                && state.desktopReply?.desktopResponse == response
+                && state.desktopAction?.response != response
+            let current = state.sameRunReady && (response == state.desktopAction?.response || afterObservation)
             guard !state.awaitingDecision,
                   state.desktopReply?.eligible != false,
                   state.desktopReply?.called != true || state.sameRunReady,
@@ -979,6 +987,10 @@ final class MossClient {
                 return
             }
             if let response, !response.isEmpty { state.desktopResponses.insert(response) }
+            if name == "desktop" {
+                if reused && afterObservation { MossTrace.shared?.local(.resumedDesktop, call:id) }
+                state.desktopReply?.desktopResponse = response
+            }
             state.sameRunReady = false
             state.continuation = nil
             state.requireNewOwner = false

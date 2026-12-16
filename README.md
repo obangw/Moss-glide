@@ -1,10 +1,10 @@
 # OpenSkydive
 
-**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.3](CHANGELOG.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.4](CHANGELOG.md)
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.5.3 improves voice clicks and screen sharing.** Try “Click the search box” to use the current page. You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes also support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
+**OpenGlide 0.5.4 improves multi-step tasks in MOSS direct mode.** Try “Find the download link for the latest release of this project.” You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes also support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
 
 One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
@@ -186,6 +186,8 @@ With desktop control and live video available, the bar shows **等待本轮响�
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
 2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It waits one sampling interval plus 100 ms before returning the result. Direct mode requests a 250 ms interval through the [MOSS-Live API](https://platform.moss.cn/docs/reference/moss-live) and follows the interval reported by the server when available. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
 3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
+
+For example, opening the project page is only one step toward finding a download link. Even if MOSS omits `remaining`, OpenGlide can ask it to check the latest screen against the original goal when a spoken reply ends. A request to click a single control can end with that click. Screen changes alone never trigger input.
 
 On supported servers, MOSS can use the read-only `wait_for_screen` tool for asynchronous observation. If registration fails, OpenGlide retries with `desktop` alone. After an action the client can send a changed frame once it settles. A bounded wait covers static pages and continuous animation.
 

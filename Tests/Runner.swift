@@ -54,6 +54,8 @@ import AppKit
         try await testMossDirect()
         try await testArgumentRepair()
         try await testDecisionContinuity()
+        try await testInterleavedResponses()
+        try await testGoalContinuation()
         try await testPointerTakeover()
         try await testDuplexVoice()
         try await testNorthDuplex()

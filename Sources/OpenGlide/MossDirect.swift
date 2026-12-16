@@ -39,9 +39,10 @@ final class MossDirect {
     \(clickInstruction)
     对明确的检索请求，直接调用 desktop，在本机浏览器用 open_url 打开可靠来源或检索页的完整公网 HTTPS 地址。
     无需用户额外说“操作电脑”。用户补充检索范围时，合并上下文继续原任务。缺少必要条件才提问。
-    一条用户指令可以连续调用多次 desktop。每次只提交一个动作，等待该动作的回执，读取最新画面，再立即调用下一步。
+    用户给出目标时自行拆成步骤，不等用户逐步提示。每次只提交一个动作，等回执并读取最新画面，对照原目标立即决定下一步。
+    点击、页面跳转、加载结束都不能单独证明目标完成。未完成就继续调用工具，不能用 point、口头进度或询问是否继续替代操作。仅要求单次点击时核对结果即停。
     按回执区分已尝试、未执行和受阻。只在明确要求更正参数时，核对画面后更正同一动作一次，禁止重做已执行的动作。
-    除 finish 外可用 remaining 简述下一步待办，不能包含隐私、凭证或推理过程。
+    多步任务的每个中间动作都用 remaining 简述待核实的目标，不能包含隐私、凭证或推理过程。完成时调用 finish。
     例如查三篇论文，先打开列表，读标题和日期，按需向下滚动，再逐条核实。打开网页、滚动、发出搜索都只是中间步骤。
     页面仍在加载且需要等候时优先调用 wait_for_screen，未注册时才用 desktop 的 wait。等待期间可以继续对话。
     用户附和或询问进度时保留原任务，只简短说明已核实的内容，不要重开网页或重复操作。用户更正时按新条件从当前页面继续。
@@ -72,7 +73,7 @@ final class MossDirect {
             tool["description"] = "仅在用户要求时圈出主屏上的位置，左上角为原点，横纵轴各归一化到 0 至 1000。"
         } else {
             let extras: MossClient.JSON = [
-                "remaining": ["type":"string","maxLength":240,"description":"可选。只给非 finish 动作填写，完成后省略。"] as MossClient.JSON,
+                "remaining": ["type":"string","maxLength":240,"description":"多步任务的中间动作填写尚未满足的目标，finish 时省略。"] as MossClient.JSON,
                 "result": ["type":"string","maxLength":2000,"description":"仅 finish 使用。页面核实的结果、链接或无法继续的原因。"] as MossClient.JSON,
                 "blocked": ["type":"boolean","description":"仅 finish 使用。需要用户介入时为 true。"]
             ]
@@ -117,6 +118,10 @@ final class MossDirect {
     private var scrollPending: Bool
     private var hasLocalAction = false
     private var unfinished = false
+    private var reviewGoal: Bool
+    private let reviewClick: Bool
+    private var goalCheckPending = false
+    private var sentMessage = false
     private var recoveries = 0
     private enum Repair {
         case available, requested(action: String, call: String, coordinates: Bool), used
@@ -139,7 +144,7 @@ final class MossDirect {
                 command = String(command.dropFirst(prefix.count)).trimmingCharacters(in:.whitespaces)
             }
         }
-        return ["点击","点一下","点开","点第","点这个","点那个","单击","双击","右键","click","double click",
+        return ["点击","点一下","点一次","点下","点开","点进","点选","点第","点这个","点那个","单击","双击","右键","click","double click",
                 "double-click","right click","right-click"].contains(where:command.hasPrefix)
     }
 
@@ -152,6 +157,14 @@ final class MossDirect {
         let click = affirmative && Self.asksForClick(text)
         clickPending = click
         lookup = !click && ((prior?.lookup == true) || (affirmative && queries.contains(where:text.contains)))
+        // A goal can require a click without naming it. Only retain the hint
+        // to ask the model for a decision, never the transcript or a plan.
+        let sequence = ["然后","接着","之后","再输入","并输入","并查","并找","并告诉",
+                        " then "," and click "," and type "].contains(where:text.contains)
+        let goal = ["帮我找","找到","对比","汇总","整理","总结","列出","find ","compare ","summarize "].contains(where:text.contains)
+        let mayReview = affirmative && !["怎么","如何","只标","只圈","只需点击","只点","how to","what happens"].contains(where:text.contains)
+        reviewGoal = mayReview && (lookup || sequence || (goal && !click))
+        reviewClick = mayReview && !click
         scrollPending = affirmative && ["往下滚","向下滚","滚动一屏","下滚一屏","往下滑","scroll down"].contains(where:text.contains)
         let commands = ["打开","帮我点","点击","滚动","翻页","下一页","切换到","向上滚","往上滚","输入文字","标出","圈出","回消息","回个消息","帮我回","帮忙回","回一下","回复","回他","回她","发给","发消息","发送","右键","快捷键","按下","粘贴","复制",
                         "open ","click ","scroll ","reply ","send ","respond to ","press ","paste "]
@@ -222,25 +235,32 @@ final class MossDirect {
             ["请登录","需要登录","验证码","无法继续","没有权限","请授权","已停止","请确认","需要你","permission denied","sign in"].contains(where:reply.contains) {
             return nil
         }
+        let uncertain = ["无法","不确定","没有找到","没找到","看不到","看不清","不能","请问","哪个","哪一个","请指定",
+                         "请告诉","需要确认","需要权限","请先","没权限","找不到","can't","cannot","which ","not visible"]
+        if sentMessage || ((clickPending || goalCheckPending) && uncertain.contains(where:reply.contains)) { return nil }
         if clickPending {
-            if ["无法","不确定","没有找到","没找到","看不到","看不清","不能","请问","哪个","哪一个","请指定",
-                "请告诉","需要确认","需要权限","请先","没权限","找不到","can't","cannot","which ","not visible"].contains(where:reply.contains) {
-                return nil
-            }
             guard !requestedClick, recoveries < 2 else { throw Halt("本轮未收到实际点击动作，已停止重试。") }
             recoveries += 1
             return missingClickPrompt()
         }
         let missed = lookup && !hasLocalAction
         let progress = ["正在","接下来","我来查","我会继续","稍等","我先","马上查","let me","i’ll","i'll"]
-        guard missed || unfinished || scrollPending || (steps > 0 && (reply.isEmpty || progress.contains(where:reply.contains))) else { return nil }
+        let needsRecovery = missed || unfinished || scrollPending ||
+            (steps > 0 && (reply.isEmpty || progress.contains(where:reply.contains)))
+        // An optional goal check alone is not evidence of failure.
+        guard needsRecovery || (goalCheckPending && recoveries < 2) else { return nil }
         guard recoveries < 2 else { throw Halt("MOSS 没有继续本机操作，已停止重试。") }
         recoveries += 1
         MossTrace.shared?.local(.recovery, value: recoveries)
         let context: String
         if missed { context = "本轮检索还没有本机浏览器操作。先通过 desktop 的 open_url 在 Mac 上打开来源或检索页。" }
         else if scrollPending { context = "用户要求的向下滚动尚未执行。核实目标页面后用 desktop 的 scroll 继续，不要重复打开网页。" }
+        else if goalCheckPending {
+            MossTrace.shared?.local(.goalCheck, value: steps)
+            context = "对照用户原始目标、已返回的操作结果和最新主屏。只有明确还缺步骤时才调用 desktop 继续，不要重复已有操作或用 point 代替操作。"
+        }
         else { context = "上一条只是进度，核对最新画面与原始目标，继续未完成的步骤。禁止重新执行已做过的动作。" }
+        goalCheckPending = false
         return Self.localOnly + context + "只在用户原始要求范围内操作。如果已经完成或受阻，请用 finish 报告证据或原因。"
     }
 
@@ -386,7 +406,15 @@ final class MossDirect {
         try Task.checkCancellation()
         if action?.isMessageSend == true {
             unfinished = false
+            sentMessage = true
+            goalCheckPending = false
             return MessageDelivery.verification
+        }
+        if let action {
+            // Only an executed action with a fresh frame can arm a check.
+            // The matching receipt and response end still gate recovery.
+            if reviewClick && (action.isPrimaryClick || action.actionName == "right_click") { reviewGoal = true }
+            goalCheckPending = reviewGoal
         }
         let next = unfinished || scrollPending ? "还有未完成的要求，请立即选择下一个 desktop 动作。" : "若尚有未完成的要求立即调用 desktop 继续，否则用 finish 报告结果。"
         if before.resembles(after) {
