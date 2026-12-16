@@ -1,6 +1,6 @@
 # OpenSkydive
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.0](CHANGELOG.md)
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 

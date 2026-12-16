@@ -1,6 +1,6 @@
 # OpenSkydive
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [0.5.0 更新日志](CHANGELOG.zh-CN.md)
 
 OpenSkydive 是一款可以说话或打字操作的 macOS 桌面助手。你可以让它打开网页、滚动浏览、汇总看到的内容。主屏字幕只显示助手的回复。
 
