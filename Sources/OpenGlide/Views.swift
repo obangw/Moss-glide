@@ -124,9 +124,9 @@ struct HomeView: View {
         if s.route == .north && s.northKey.isEmpty {
             return "\(mode) · 点右上角齿轮填写密钥"
         }
-        let key = s.route == .moss ? " · 仅需下方密钥" : ""
+        let scope = s.appAccess.restricted ? "白名单 \(s.appAccess.allowed.count)" : "所有应用"
         let confirmation = s.automatic ? "自动执行" : "逐次确认"
-        return "\(mode)\(key) · \(confirmation)"
+        return "\(mode) · \(scope) · \(confirmation)"
     }
 
     var body: some View {
@@ -139,7 +139,7 @@ struct HomeView: View {
                         Text("OpenGlide").font(.system(size: 29, weight: .bold, design: .rounded)).tracking(-0.7)
                         HStack(spacing: 7) {
                             Text("实时桌面助手").font(.system(size: 13, weight: .medium)).tracking(1.6)
-                            Text(MossTrace.shared == nil ? "v0.5.0" : "v0.5.0 诊断").font(.system(size: 10, weight: .medium, design: .monospaced))
+                            Text(MossTrace.shared == nil ? "v0.5.1" : "v0.5.1 诊断").font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(Color.ink.opacity(0.76))
                         }
                     }.padding(.top, 8).padding(.leading, 7).allowsHitTesting(false)
@@ -265,6 +265,7 @@ struct HelpView: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:15) {
                     controlMode
+                    ApplicationAccessView(access:$s.appAccess)
                     ScreenCheckCard(s:s)
                     Divider()
                     Toggle("自动执行桌面操作",isOn:$s.automatic).toggleStyle(.switch).font(.system(size:14,weight:.semibold))
@@ -278,7 +279,7 @@ struct HelpView: View {
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,4)
             }
             HStack {
-                Text("OpenGlide  0.5.0  ·  MIT").foregroundStyle(Color.secondaryInk)
+                Text("OpenGlide  0.5.1  ·  MIT").foregroundStyle(Color.secondaryInk)
                 Spacer()
                 Link("MOSS 接口文档 ↗",destination:URL(string:"https://platform.moss.cn/docs/reference/moss-live")!)
             }.font(.system(size:12))

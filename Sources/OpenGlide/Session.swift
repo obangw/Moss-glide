@@ -88,6 +88,9 @@ final class Session: ObservableObject {
     @Published var screen = true { didSet { if !screen { control = false } } }
     @Published var control = true
     @Published var automatic = true
+    @Published var appAccess = ApplicationAccess.load() {
+        didSet { if appAccess != oldValue { appAccess.save() } }
+    }
     @Published private(set) var paused = false
     private var hasUserInput = false
     private var actionSequence: UInt64 = 0
@@ -1088,7 +1091,7 @@ final class Session: ObservableObject {
             do {
                 // Reject credentials even in fields a malformed action should not have.
                 let secrets = [self.key,self.northKey].compactMap { try? MossAccess.token($0) }
-                for field in ["result", "remaining", "text", "url", "target_label"] {
+                for field in ["result", "remaining", "text", "url", "app", "target_label"] {
                     if let text = args[field] as? String, secrets.contains(where: text.contains) {
                         throw MossDirect.Halt("拒绝处理包含 API 密钥的动作。")
                     }

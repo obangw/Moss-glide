@@ -17,6 +17,16 @@ import Foundation
     precondition(scroll.summary.contains("向下"))
     let open = try parse(["action": "open_app", "app": "safari"])
     precondition(open.opensApplication && !open.needsAccessibility && open.summary.contains("Safari"))
+    // Parsing an app selector must not require the app to be installed on this Mac.
+    for name in ["Terminal", "Visual Studio Code", "示例 记事本", "org.example.Sample-Editor"] {
+        let action = try parse(["action":"open_app", "app":name])
+        precondition(action.actionName == "open_app" && action.opensApplication && !action.needsAccessibility)
+    }
+    for invalid in ["", "   ", "编辑\n器", "Bad\tName", "A\u{0}B", "A\u{202E}B",
+                    "/bin/sh", "/Applications/Example.app", "../Example.app", "Apps\\Example.app",
+                    "https://example.org", "file:///Applications/Example.app", "mailto:user@example.org"] {
+        precondition((try? parse(["action":"open_app", "app":invalid])) == nil)
+    }
     let hotkey = try parse(["action": "hotkey", "key": "Cmd+F"])
     precondition(hotkey.needsAccessibility && hotkey.summary.contains("CMD+F"))
 
@@ -74,7 +84,8 @@ import Foundation
     let rejected: [[String: Any]] = [
         ["action": "run"], ["action": "drag", "x": 1, "y": 1],
         ["action": "hotkey", "key": "cmd+enter"], ["action": "hotkey", "key": "cmd+v"],
-        ["action": "open_app", "app": "Terminal"], ["action": "open_app", "app": "/bin/sh"],
+        ["action": "open_app"], ["action": "open_app", "app": 42],
+        ["action": "open_app", "app": "Terminal", "arguments": ["extra"]],
         ["action": "click", "x": 10, "y": 5, "text": "unexpected"],
         ["action": "scroll", "x": 3, "y": 5, "lines": 31],
         ["action": "scroll", "x": 3, "y": 5, "lines": 0]

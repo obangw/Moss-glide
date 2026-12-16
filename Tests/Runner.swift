@@ -2,6 +2,10 @@ import AppKit
 
 @main struct Runner {
     @MainActor static func main() async throws {
+        if CommandLine.arguments.contains("--test-app-lookup") {
+            try await testInstalledApplicationLookup()
+            return
+        }
         if CommandLine.arguments.contains("--moss-direct-integration") {
             do { try await testMossLiveDirectIntegration() }
             catch { print(error.localizedDescription); exit(1) }
@@ -31,6 +35,7 @@ import AppKit
         try testMossTrace()
         print("PASS MOSS trace filtering, redaction and call correlation")
         try testDesktop()
+        try testApplicationAccess()
         try testSemanticTarget()
         try testFrameReadiness()
         print("PASS desktop validation")

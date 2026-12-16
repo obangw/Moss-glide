@@ -23,22 +23,6 @@ struct DesktopAction {
         var errorDescription: String? { reason }
     }
 
-    // The same list controls launching, keyboard focus and pointer targets.
-    private static let apps = [
-        "Safari": "com.apple.Safari", "Chrome": "com.google.Chrome", "Firefox": "org.mozilla.firefox",
-        "Edge": "com.microsoft.edgemac", "Brave": "com.brave.Browser", "Arc": "company.thebrowser.Browser",
-        "Finder": "com.apple.finder", "TextEdit": "com.apple.TextEdit", "Notes": "com.apple.Notes",
-        "Reminders": "com.apple.reminders", "Calculator": "com.apple.calculator", "Calendar": "com.apple.iCal",
-        "Preview": "com.apple.Preview", "Pages": "com.apple.iWork.Pages", "Keynote": "com.apple.iWork.Keynote",
-        "Numbers": "com.apple.iWork.Numbers", "Maps": "com.apple.Maps", "Books": "com.apple.iBooksX",
-        "Photos": "com.apple.Photos", "Mail": "com.apple.mail", "Messages": "com.apple.MobileSMS",
-        "Word": "com.microsoft.Word", "Excel": "com.microsoft.Excel", "PowerPoint": "com.microsoft.Powerpoint",
-        "Obsidian": "md.obsidian"
-    ]
-
-    private static let browserIDs = Set(
-        ["Safari","Chrome","Firefox","Edge","Brave","Arc"].compactMap { apps[$0] }
-    )
     private static let browserKeys: [String: (Int, CGEventFlags)] = [
         "cmd+t": (kVK_ANSI_T, .maskCommand), "cmd+r": (kVK_ANSI_R, .maskCommand),
         "cmd+left": (kVK_LeftArrow, .maskCommand), "cmd+right": (kVK_RightArrow, .maskCommand),
@@ -64,7 +48,7 @@ struct DesktopAction {
         point、click、double_click 优先只传前台窗口中可见且唯一的控件名称 target_label（逐字匹配），或只传 x,y。两者不能混用，禁止猜测。point 只标注。
         move 必填 x,y。drag 必填 x,y,x2,y2。坐标为 0 到 1000 的整数，原点在左上角。
         scroll 必填 x,y,lines。lines 为 -30 到 -1（下滚）或 1 到 30（上滚）的整数。
-        type 需单行 text，hotkey 需 key，open_app 需 app。仅支持 app 列出的应用。
+        type 需单行 text，hotkey 需 key，open_app 的 app 使用已安装应用的完整名称或 bundle ID。遇到本机白名单限制请停止并说明。
         上网优先用 open_url 及完整公网 https:// 网址 url。enter 只用于浏览器的地址或单行搜索框。
         """
 
@@ -85,7 +69,8 @@ struct DesktopAction {
             fields["lines"] = ["type": "integer", "minimum": -30, "maximum": 30] as [String: Any]
             fields["text"] = ["type": "string", "description": "单行纯文本，最多 500 个 UTF-16 单元"]
             fields["key"] = ["type": "string", "enum": keys.keys.sorted()] as [String: Any]
-            fields["app"] = ["type": "string", "enum": apps.keys.sorted()] as [String: Any]
+            fields["app"] = ["type":"string", "minLength":1, "maxLength":255,
+                "description":"本机应用名称或 bundle ID，不能是路径、网址或启动参数。"] as [String:Any]
             fields["url"] = ["type": "string", "description": "公网 HTTPS 网址，仅用于 open_url"]
             fields.merge(extraFields) { original,_ in original }
         }
@@ -235,7 +220,12 @@ struct DesktopAction {
             return command
         }
         switch kind {
-        case .open: command.value = try option("app", Array(apps.keys))
+        case .open:
+            guard let raw = fields.removeValue(forKey:"app") as? String,
+                  let selector = InstalledApplication.selector(raw) else {
+                throw Refusal("请提供应用名称或 bundle ID，禁止使用路径、网址或启动参数。")
+            }
+            command.value = selector
         case .browse:
             guard let raw = fields.removeValue(forKey: "url") as? String, let url = webURL(raw) else {
                 throw Refusal("请使用完整公网 HTTPS 网址，不含凭据、IP 地址或自定义端口")
@@ -283,10 +273,10 @@ extension DesktopAction {
     @MainActor func resolvingTarget() async throws -> DesktopAction {
         guard let targetLabel else { return self }
         guard Self.isTrusted, !IsSecureEventInputEnabled(),
-              let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != getpid(),
-              let id = front.bundleIdentifier, Self.apps.values.contains(id) else {
-            throw Refusal("按名称定位需要辅助功能权限和受支持的前台应用，安全输入时不可用")
+              let front = NSWorkspace.shared.frontmostApplication else {
+            throw Refusal("按名称定位需要辅助功能权限和前台应用，安全输入时不可用")
         }
+        _ = try ApplicationAccess.load().requireProcess(front.processIdentifier)
         let match = try await SemanticTarget.find(targetLabel, pid: front.processIdentifier)
         try Task.checkCancellation()
         var action = self
@@ -303,27 +293,23 @@ extension DesktopAction {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.25)
         _ = try Self.pointerOwner(at: Self.position(target, in: CGDisplayBounds(CGMainDisplayID())),
-                                  system: system, expected: resolved)
+                                  system: system, access:.load(), expected: resolved)
     }
 
-    @MainActor func perform() async throws -> String {
+    @MainActor func perform(access: ApplicationAccess = .load()) async throws -> String {
         try Task.checkCancellation()
         if kind == .browse {
             guard let url = Self.webURL(value) else { throw Refusal("网址不合法") }
             let ws = NSWorkspace.shared
-            let preferred = ws.urlForApplication(toOpen: url)
-            let browser = preferred.flatMap { candidate in
-                Self.browserIDs.contains(Bundle(url: candidate)?.bundleIdentifier ?? "") ? candidate : nil
-            } ?? ws.urlForApplication(withBundleIdentifier: "com.apple.Safari")
-            guard let browser else { throw Refusal("没有可用的受支持浏览器") }
+            let browser = try InstalledApplication.browser(access:access)
             try Task.checkCancellation()
-            _ = try await ws.open([url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
+            _ = try await ws.open([url], withApplicationAt: browser.url, configuration: NSWorkspace.OpenConfiguration())
             return "已向浏览器请求\(summary)，请等待页面加载后核对画面"
         }
         if kind == .open {
-            guard let id = Self.apps[value], let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
-            else { throw Refusal("找不到应用 \(value)") }
-            _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+            let app = try await InstalledApplication.resolve(value, access:access)
+            try Task.checkCancellation()
+            _ = try await NSWorkspace.shared.openApplication(at: app.url, configuration: NSWorkspace.OpenConfiguration())
             return "已打开 \(value)"
         }
         let bounds = CGDisplayBounds(CGMainDisplayID())
@@ -340,22 +326,22 @@ extension DesktopAction {
         if let target {
             let start = Self.position(target, in: bounds)
             let end = destination.map { Self.position($0, in: bounds) }
-            let pid = try Self.pointerOwner(at: start, system: system, expected: resolved)
-            if let end, try Self.pointerOwner(at: end, system: system) != pid {
+            let pid = try Self.pointerOwner(at: start, system: system, access:access, expected: resolved)
+            if let end, try Self.pointerOwner(at: end, system: system, access:access) != pid {
                 throw Refusal("不允许跨应用拖动")
             }
             try await pointer(at: start, to: end)
         } else {
-            let focus = try Self.focusedElement(system: system, requiresEditor: kind == .type)
+            let focus = try Self.focusedElement(system: system, access:access, requiresEditor: kind == .type)
             if kind == .type {
-                if Self.isBrowser(focus), try Self.insertIntoBrowser(focus, text: value, system: system) {
+                if Self.isBrowser(focus), try Self.insertIntoBrowser(focus, text: value, system: system, access:access) {
                     return "已\(summary)，请核对新画面"
                 }
                 for (index, chunk) in Self.textChunks(value).enumerated() {
                     if index > 0 { try await Task.sleep(nanoseconds: 12_000_000) }
                     try Task.checkCancellation()
                     guard !IsSecureEventInputEnabled(),
-                          try CFEqual(Self.focusedElement(system: system, requiresEditor: true), focus)
+                          try CFEqual(Self.focusedElement(system: system, access:access, requiresEditor: true), focus)
                     else { throw Refusal("焦点已切换，停止后续输入") }
                     try Self.press(code: kVK_Space, flags: [], text: chunk)
                 }
@@ -372,7 +358,7 @@ extension DesktopAction {
                                          subrole: Self.attribute(focus, kAXSubroleAttribute) as? String ?? "",
                                          label: label, text: text),
                           !IsSecureEventInputEnabled(),
-                          try CFEqual(Self.focusedElement(system: system, requiresEditor: true), focus),
+                          try CFEqual(Self.focusedElement(system: system, access:access, requiresEditor: true), focus),
                           Self.attribute(focus, kAXValueAttribute) as? String == text
                     else { throw Refusal("回车仅可用于浏览器的安全地址或单行搜索框，建议直接用 open_url") }
                 }
@@ -398,15 +384,15 @@ extension DesktopAction {
     @MainActor private static func isBrowser(_ element: AXUIElement) -> Bool {
         var pid: pid_t = 0
         guard AXUIElementGetPid(element, &pid) == .success,
-              let appID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return false }
-        return browserIDs.contains(appID)
+              let app = NSRunningApplication(processIdentifier: pid) else { return false }
+        return InstalledApplication.handlesHTTPS(app)
     }
 
     /// Prefer a native edit for address bars and Unicode search terms. If an
     /// implementation cannot replace a selection, set the full value only when
     /// empty or entirely selected. Other edits fall back to Unicode key events.
     @MainActor private static func insertIntoBrowser(_ field: AXUIElement, text: String,
-                                                     system: AXUIElement) throws -> Bool {
+                                                     system: AXUIElement, access: ApplicationAccess) throws -> Bool {
         func writable(_ name: String) -> Bool {
             var allowed = DarwinBoolean(false)
             return AXUIElementIsAttributeSettable(field, name as CFString, &allowed) == .success && allowed.boolValue
@@ -422,43 +408,40 @@ extension DesktopAction {
         } else { return false }
         try Task.checkCancellation()
         guard !IsSecureEventInputEnabled(),
-              try CFEqual(focusedElement(system: system, requiresEditor: true), field)
+              try CFEqual(focusedElement(system: system, access:access, requiresEditor: true), field)
         else { throw Refusal("焦点已切换，已停止输入") }
         let status = AXUIElementSetAttributeValue(field, name as CFString, text as CFString)
         if status == .cannotComplete { throw Refusal("文本框没有响应，请先核对内容，避免重复输入") }
         return status == .success
     }
 
-    @MainActor private static func owner(of element: AXUIElement) throws -> pid_t {
+    @MainActor private static func owner(of element: AXUIElement, access: ApplicationAccess) throws -> pid_t {
         var pid: pid_t = 0
-        guard AXUIElementGetPid(element, &pid) == .success, pid != getpid(),
-              let id = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
-              apps.values.contains(id) else { throw Refusal("仅允许操作支持列表中的应用") }
+        guard AXUIElementGetPid(element, &pid) == .success else { throw Refusal("无法确认目标控件") }
+        _ = try access.requireProcess(pid)
         guard attribute(element, kAXSubroleAttribute) as? String != kAXSecureTextFieldSubrole,
               attribute(element, "AXProtectedContent") as? Bool != true else { throw Refusal("禁止操作密码框") }
         return pid
     }
 
-    @MainActor private static func focusedElement(system: AXUIElement, requiresEditor: Bool) throws -> AXUIElement {
-        guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != getpid(),
-              let id = app.bundleIdentifier, apps.values.contains(id) else {
-            throw Refusal("请先切换到可操作的前台应用")
-        }
+    @MainActor private static func focusedElement(system: AXUIElement, access: ApplicationAccess, requiresEditor: Bool) throws -> AXUIElement {
+        guard let app = NSWorkspace.shared.frontmostApplication else { throw Refusal("请先切换到前台应用") }
+        _ = try access.requireProcess(app.processIdentifier)
         let front = AXUIElementCreateApplication(app.processIdentifier)
         AXUIElementSetMessagingTimeout(front, 0.25)
         guard var focus = element(system, kAXFocusedUIElementAttribute) ?? element(front, kAXFocusedUIElementAttribute)
         else { throw Refusal("无法确认键盘焦点") }
-        let pid = try owner(of: focus)
+        let pid = try owner(of: focus, access:access)
         guard pid == app.processIdentifier else { throw Refusal("前台应用已切换") }
         if requiresEditor {
             let roles = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, "AXSearchField"]
             func editable(_ node: AXUIElement) -> Bool {
                 let role = attribute(node, kAXRoleAttribute) as? String ?? ""
-                return roles.contains(role) || (browserIDs.contains(id) &&
+                return roles.contains(role) || (InstalledApplication.handlesHTTPS(app) &&
                     ["AXGroup", "AXWebArea"].contains(role) && attribute(node, "AXEditable") as? Bool == true)
             }
-            if !editable(focus), browserIDs.contains(id),
-               let editor = element(focus, "AXEditableAncestor"), try owner(of: editor) == pid {
+            if !editable(focus), InstalledApplication.handlesHTTPS(app),
+               let editor = element(focus, "AXEditableAncestor"), try owner(of: editor, access:access) == pid {
                 focus = editor
             }
             guard editable(focus), attribute(focus, kAXEnabledAttribute) as? Bool != false,
@@ -468,7 +451,7 @@ extension DesktopAction {
         return focus
     }
 
-    @MainActor private static func pointerOwner(at p: CGPoint, system: AXUIElement,
+    @MainActor private static func pointerOwner(at p: CGPoint, system: AXUIElement, access: ApplicationAccess,
                                                expected: SemanticTarget? = nil) throws -> pid_t {
         let local = appKitPoint(p)
         var hit = NSWindow.windowNumber(at: local, belowWindowWithWindowNumber: 0)
@@ -485,7 +468,7 @@ extension DesktopAction {
         AXUIElementCopyElementAtPosition(system, Float(p.x), Float(p.y), &target)
         var pid: pid_t = 0
         if let target, AXUIElementGetPid(target, &pid) == .success, pid != getpid() {
-            let ownerPID = try owner(of: target)
+            let ownerPID = try owner(of: target, access:access)
             try expected?.verify(hit: target, owner: ownerPID)
             return ownerPID
         }
@@ -493,13 +476,13 @@ extension DesktopAction {
         // Resolve only the first non-overlay window, and re-check its AX target.
         guard hit > 0, let windows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(hit)) as? [[String:Any]],
               let ownerPID = windows.first?[kCGWindowOwnerPID as String] as? pid_t,
-              ownerPID != getpid(), let id = NSRunningApplication(processIdentifier: ownerPID)?.bundleIdentifier,
-              apps.values.contains(id) else { throw Refusal("无法确认目标窗口") }
+              ownerPID != getpid() else { throw Refusal("无法确认目标窗口") }
+        _ = try access.requireProcess(ownerPID)
         let application = AXUIElementCreateApplication(ownerPID)
         AXUIElementSetMessagingTimeout(application, 0.25)
         var underlying: AXUIElement?
         guard AXUIElementCopyElementAtPosition(application, Float(p.x), Float(p.y), &underlying) == .success,
-              let underlying, try owner(of: underlying) == ownerPID else { throw Refusal("无法确认目标控件") }
+              let underlying, try owner(of: underlying, access:access) == ownerPID else { throw Refusal("无法确认目标控件") }
         try expected?.verify(hit: underlying, owner: ownerPID)
         return ownerPID
     }

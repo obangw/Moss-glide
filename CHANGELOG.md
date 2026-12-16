@@ -2,6 +2,13 @@
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Setup guide](README.md)
 
+## OpenGlide 0.5.1 · 2026-12-16
+
+- MOSS-Live direct control and the NorthCUA cascade now default to **所有应用 (All apps)**. The original 25-app limit on launches, mouse actions and keyboard input is gone. Open apps by name or use a bundle ID such as `com.apple.Dictionary` to distinguish apps with the same name.
+- To restrict access, open **⚙ → 应用访问范围 (App access)** on the home screen. Select **仅白名单 (Allowlist only)** and add or remove apps. An empty list blocks all apps in this mode. The `open_url` tool uses your default browser and asks you to add it if needed.
+- OpenGlide looks up apps and saves allowlist entries by bundle ID locally. It does not send the installed app list or the allowlist to either model.
+- Controls still depend on macOS permissions and the app's Accessibility support. Password protection, Secure Input checks, focus checks and browser-only shortcuts remain in place. Press `⌃⌥.` or click the red **结束** button to end a session immediately.
+
 ## OpenGlide 0.5.0 · 2026-12-16
 
 Ask OpenGlide to find three papers. While it works, ask “Any updates?” or narrow the search with “Only papers about language models.” OpenGlide can keep track of the pages it has already visited and continue from the current screen.

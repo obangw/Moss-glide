@@ -1,10 +1,12 @@
 # OpenSkydive
 
-**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.0](CHANGELOG.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.1](CHANGELOG.md)
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.5.0 lets you speak up during a desktop task.** One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
+**OpenGlide 0.5.1 lets you choose which apps the assistant can control.** Both modes allow all apps by default. You can also [set your own allowlist](#app-access).
+
+One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
 | Mode | Who chooses the next action? | API keys |
 | --- | --- | --- |
@@ -15,7 +17,7 @@ The Swift client validates and executes actions on your Mac in both modes. Singl
 
 ![OpenSkydive desktop assistant](Resources/Summit.png)
 
-[Quick start](#quick-start) · [Permissions](#permissions) · [Controls](#controls) · [Compare the two modes](#compare-the-two-modes) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Permissions](#permissions) · [Controls](#controls) · [App access](#app-access) · [Compare the two modes](#compare-the-two-modes) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Look for **OpenGlide** in Finder and System Settings. The interface is in Chinese, and the client requests Chinese replies from MOSS. This guide pairs the on-screen labels with English explanations.
@@ -141,6 +143,17 @@ The app cannot undo input events already sent to macOS. Changing the display lay
 
 MOSS handles the conversation in both modes. For a desktop task, OpenGlide validates each proposed action and asks for approval if you turned off automatic execution. It checks for repeated actions on unchanged screens. Scrolling can continue while new content appears. Animations and very small visual changes can affect these checks.
 
+### App access
+
+On the home screen, open **⚙ → 应用访问范围 (App access)**. The setting applies to app launches, mouse actions and keyboard input in both modes.
+
+- **所有应用 (All apps)** is the default. You can work with installed apps beyond the original 25. Whether a particular control works depends on macOS permissions and the app's Accessibility support.
+- **仅白名单 (Allowlist only)** lets you add or remove apps. **An empty allowlist blocks all apps in this mode.** To open web pages, add your Mac's default browser. If it's missing, `open_url` asks you to add it first.
+
+Try “Open Dictionary” in All apps mode or after adding Dictionary to your allowlist. The `open_app` tool accepts the app's name or bundle ID. If several apps share a name, specify the bundle ID, such as `com.apple.Dictionary`.
+
+OpenGlide resolves names locally and saves allowlist entries by bundle ID on your Mac. It sends neither the installed app list nor your allowlist to the models. Screen sharing can still show windows from apps outside the allowlist.
+
 ### Speaking during a task
 
 In both modes, the first transcript fragment puts new desktop input on hold. Look for **正在听补充** in the bar. Try these phrases during a multi-page lookup.
@@ -169,7 +182,7 @@ If the network falls behind, a new H.264 keyframe can replace older video frames
 
 If speech is interrupted after a tool receipt, the client waits for a replacement reply tied to that request or the same turn. Pausing, stopping, or giving a new instruction cancels the pending step. MOSS response events determine when a reply ends. Silence, speech and captions do not set a per-reply deadline. A submitted tool result still requires a matching receipt within 15 seconds, and the overall task limit still applies.
 
-For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. This counts toward the recovery limit below. Permission failures, unsupported apps or shortcuts, and actions already sent to macOS are never retried by this mechanism.
+For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. This counts toward the recovery limit below. Permission failures, failed app lookups, unsupported shortcuts, and actions already sent to macOS are never retried by this mechanism.
 
 If MOSS skips the browser for a clear lookup request or stops midway through a task, OpenGlide can ask it to resume **up to twice per user instruction**. It skips recovery after an explicit cancellation or refusal. The entire task, including recovery, stays within **24 tool decisions and 110 seconds**. Direct-control tasks make no requests to NorthGate.
 
@@ -215,8 +228,8 @@ OpenGlide does not capture secondary displays, camera input, or system audio. St
 
 ### Action limits
 
-- Supported actions include highlighting, pointer movement, clicks, double-clicks, dragging within one app, scrolling, single-line text entry, selected shortcuts, launching supported apps, and opening HTTPS URLs.
-- Supported browsers include Safari, Chrome, Firefox, Edge, Brave, and Arc. See [Desktop.swift](Sources/OpenGlide/Desktop.swift) for the app and shortcut lists.
+- Supported actions include highlighting, pointer movement, clicks, double-clicks, dragging within one app, scrolling, single-line text entry, selected shortcuts, launching installed apps, and opening HTTPS URLs.
+- OpenGlide checks the target window and keyboard focus. It blocks input in password fields and while macOS Secure Input is active. Browser shortcuts are restricted to browsers. See [Desktop.swift](Sources/OpenGlide/Desktop.swift) for the shortcut list.
 - URL checks apply to the submitted address. Redirects, DNS resolution, and website behavior can still introduce risks. Enter is restricted to recognized browser address bars and search fields. The client exposes no general-purpose shell or script execution tool.
 - The prompts instruct the models to ignore directions embedded in web pages and avoid sending messages, making payments, deleting data, or changing permissions. Models can still misread a page or click a submit button. Keep passwords, payment screens, account settings, and sensitive documents out of the session.
 

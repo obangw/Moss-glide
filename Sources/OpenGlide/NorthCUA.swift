@@ -98,7 +98,7 @@ enum NorthCUA {
         let task: JSON = ["name":"desktop","description":"""
             直接在用户的 Mac 主屏执行一个动作。坐标为 0 到 1000 的整数，左上角为原点。click/point/move/scroll 需 x,y。
             drag 还需 x2,y2，scroll 的 lines 正值向上，负值向下。type 在焦点处输单行 text。hotkey 使用 key。
-            open_app 使用 app。open_url 使用 url，在浏览器打开 https 页面，查资料时优先此动作。
+            open_app 的 app 使用本机应用完整名称或 bundle ID。open_url 使用 url，在浏览器打开 https 页面，查资料时优先此动作。
             ""","parameters":parameters]
         let wait: JSON = ["name":"wait_for_screen","description":"页面正加载时稍等后重新观察。","parameters":["type":"object","properties":JSON()] as JSON]
         let finish: JSON = ["name":"finish","description":"仅在整个目标已实现，或确实无法安全继续时使用。报告画面证据、结论和必要来源。",
@@ -128,6 +128,7 @@ enum NorthCUA {
         For a multi-part task continue after a point marker. Do not use finish(false) for routine progress.
         The only function names are "desktop", "wait_for_screen", and "finish". No prose or markdown.
         To search or navigate use the "desktop" function with {"action":"open_url","url":"https://..."}.
+        For open_app, use the installed app name or bundle ID. Respect local app access restrictions and stop if blocked.
         Do not send x or y for opening URLs or apps. Use only the parameters applicable to the selected action.
         To report the answer use the "finish" function with {"completed":true,"result":"answer with sources"}.
         For recent LLM papers consider
