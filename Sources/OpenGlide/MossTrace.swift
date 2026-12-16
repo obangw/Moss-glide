@@ -14,6 +14,7 @@ final class MossTrace {
         case replyIgnored, replyEnded, recovery, review, toolsReady, directControl, automatic
         case screenFPS, screenSize, frameAge, staleEvent, skipped, screenFailed, missingInput, busy
         case argumentRepair, handoffPending, handoffMatched, handoffRejected
+        case displayUnchanged, displayChanged, inputDelay, sampleInterval, frameRetry, missingClick, labelLimit
     }
 
     static let shared: MossTrace? = {

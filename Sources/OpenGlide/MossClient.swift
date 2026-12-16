@@ -5,7 +5,7 @@ import Foundation
 @MainActor
 final class MossClient {
     typealias JSON = [String: Any]
-    static let videoSampleMilliseconds = 500
+    var videoSampleMilliseconds: Int { state.sampleMilliseconds }
     private(set) var rejection: MossAccess.Handshake?
     var onReady: ((MossVideoConfig?) -> Void)?
     var onAudio: ((Data, @escaping () -> Void) -> Void)?
@@ -121,6 +121,7 @@ final class MossClient {
         var playback = [String: Playback]()
         var stopped = Set<String>()
         var video: MossVideoConfig?
+        var sampleMilliseconds = 500
         var mic = false
         var screen = Screen.off
         var samples: UInt64 = 0
@@ -573,6 +574,9 @@ final class MossClient {
         switch state.phase {
         case .negotiating:
             state.phase = .retryVideo
+            // This compatibility request omits interval_ms. Use the API
+            // default unless the server reports a different sampling rate.
+            state.sampleMilliseconds = 1000
             send(["action": "media.configure", "video": ["stream": ["codecs": ["h264"]]]])
         case .retryVideo:
             state.phase = .audioFallback
@@ -602,9 +606,10 @@ final class MossClient {
             guard state.phase == .configuring else { return }
             state.phase = .negotiating
             send(["action": "media.mode", "binary_protocol": "tagged-v1"])
+            state.sampleMilliseconds = state.directControl ? 250 : 500
             send(["action": "media.configure", "profile": "standard", "playback": "client",
                   "video": ["stream": MossVideoConfig.request.settings, "max_long_side": 960,
-                            "interval_ms": Self.videoSampleMilliseconds, "jpeg_quality": 0.85] as JSON])
+                            "interval_ms": state.sampleMilliseconds, "jpeg_quality": 0.85] as JSON])
         case "media.configured":
             guard state.phase == .negotiating || state.phase == .retryVideo || state.phase == .audioFallback else { return }
             if let error = MossVideoConfig.configurationError(data) {
@@ -622,6 +627,15 @@ final class MossClient {
                     return
                 }
                 state.video = video
+                if let raw = (data["video"] as? JSON)?["interval_ms"] {
+                    let interval = (raw as? Int) ?? (raw as? String).flatMap(Int.init)
+                    if let interval, (200...5000).contains(interval) {
+                        state.sampleMilliseconds = interval
+                    } else {
+                        state.sampleMilliseconds = 1000
+                    }
+                }
+                MossTrace.shared?.local(.sampleInterval, value:state.sampleMilliseconds)
             }
             for (name, rate) in [("input_audio", 16000), ("output_audio", 48000)] {
                 if let audio = data[name] as? JSON,

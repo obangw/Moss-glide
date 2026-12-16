@@ -28,9 +28,15 @@ final class MossDirect {
     用户要求查找资料、查询实时信息、检索论文或执行任何电脑操作时，只能通过本机 desktop 工具和用户可见的 Mac 主屏完成。
     禁用内置 WebSearch、云端搜索、云端浏览器、后台委派和其他代办途径。不得用已有知识冒充刚查到的结果。
     """
+    static let clickInstruction = """
+    当用户明确要求点击且目标在当前画面清晰可辨，先调用 desktop 的 click、double_click 或 right_click，再根据回执和新画面回答。不要先口播、移鼠标、圈出或等待。
+    例如“点一下搜索框”是点击当前控件，不是另开搜索页。网页条目和图标用画面中目标中心的 x,y。未收到执行结果不能声称已点击。
+    若用户只想了解方法或禁止点击，不执行。目标不明确时先问，不能猜。发送消息仍须用 send_message。
+    """
     static let instructions = """
     你是 OpenGlide。简短中文回答。普通聊天、常识解释直接回答。只问当前画面时仅观察，要求标注时只用 point。
     \(localOnly)
+    \(clickInstruction)
     对明确的检索请求，直接调用 desktop，在本机浏览器用 open_url 打开可靠来源或检索页的完整公网 HTTPS 地址。
     无需用户额外说“操作电脑”。用户补充检索范围时，合并上下文继续原任务。缺少必要条件才提问。
     一条用户指令可以连续调用多次 desktop。每次只提交一个动作，等待该动作的回执，读取最新画面，再立即调用下一步。
@@ -104,6 +110,8 @@ final class MossDirect {
 
     // Keep only task flags. Never put a transcript or web content in privileged instructions.
     private let lookup: Bool
+    private var clickPending: Bool
+    private var requestedClick = false
     let expectsAction: Bool
     private var revised = false
     private var scrollPending: Bool
@@ -111,24 +119,43 @@ final class MossDirect {
     private var unfinished = false
     private var recoveries = 0
     private enum Repair {
-        case available, requested(action: String, call: String), used
+        case available, requested(action: String, call: String, coordinates: Bool), used
     }
     private var repair = Repair.available
     private(set) var finished = false
 
     nonisolated static let maximumDuration: TimeInterval = 110
 
+    // A hint to request a missing tool decision, never a local authorization
+    // or a coordinate. Limit it to direct requests, not questions about clicks.
+    private static func asksForClick(_ text: String) -> Bool {
+        let excluded = ["别点","别再","不要","不用","不许","停止","取消","不点","无需","怎么","如何","为什么",
+                        "能否点击","只看","只标","只圈","解释","演示","会怎样","会发生","吗","？","?",
+                        "don't","do not","without","what happens","how to"]
+        guard !excluded.contains(where:text.contains) else { return false }
+        var command = text.trimmingCharacters(in:.whitespacesAndNewlines)
+        for prefix in ["请你","请","麻烦你","麻烦","你","帮我","给我","现在","直接","再","please ","can you "] {
+            if command.hasPrefix(prefix) {
+                command = String(command.dropFirst(prefix.count)).trimmingCharacters(in:.whitespaces)
+            }
+        }
+        return ["点击","点一下","点开","点第","点这个","点那个","单击","双击","右键","click","double click",
+                "double-click","right click","right-click"].contains(where:command.hasPrefix)
+    }
+
     init(request: String = "", timeLimit: TimeInterval = MossDirect.maximumDuration,
          refining prior: MossDirect? = nil, now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
         let text = request.lowercased()
-        let negative = ["不要","不用","不需要","别查","别搜","无需","只看屏","仅看屏","don't","do not","without"]
+        let negative = ["不要","不用","不需要","别查","别搜","别点","别再","无需","只看屏","仅看屏","怎么点击","如何点击","don't","do not","without"]
         let queries = ["查一下","查一查","查查","帮我查","查询","搜一下","搜搜","搜索","检索","查找","找一下","上网查","最新论文","search for","look up","find papers"]
         let affirmative = !negative.contains(where:text.contains)
-        lookup = (prior?.lookup == true) || (affirmative && queries.contains(where:text.contains))
+        let click = affirmative && Self.asksForClick(text)
+        clickPending = click
+        lookup = !click && ((prior?.lookup == true) || (affirmative && queries.contains(where:text.contains)))
         scrollPending = affirmative && ["往下滚","向下滚","滚动一屏","下滚一屏","往下滑","scroll down"].contains(where:text.contains)
         let commands = ["打开","帮我点","点击","滚动","翻页","下一页","切换到","向上滚","往上滚","输入文字","标出","圈出","回消息","回个消息","帮我回","帮忙回","回一下","回复","回他","回她","发给","发消息","发送","右键","快捷键","按下","粘贴","复制",
                         "open ","click ","scroll ","reply ","send ","respond to ","press ","paste "]
-        expectsAction = prior != nil || lookup || scrollPending || (affirmative && commands.contains(where:text.contains))
+        expectsAction = prior != nil || click || lookup || scrollPending || (affirmative && commands.contains(where:text.contains))
         self.now = prior?.now ?? now
         deadline = prior?.deadline ?? now() + min(timeLimit, Self.maximumDuration)
         if let prior {
@@ -174,7 +201,14 @@ final class MossDirect {
         }
         guard steps == 0, recoveries == 0 else { return nil }
         recoveries += 1
+        if clickPending { return missingClickPrompt() }
         return Self.localOnly + "只处理用户刚刚新增的那条语音指令。上一条任务已结束，不要重做。若新指令不明确，请先询问，不要操作。"
+    }
+
+    private func missingClickPrompt() -> String {
+        requestedClick = true
+        MossTrace.shared?.local(.missingClick)
+        return Self.localOnly + "本轮尚未派发实际点击。只核对最近的用户指令和当前画面，不重复已执行操作。" + Self.clickInstruction
     }
 
     /// A spoken progress update is not necessarily a final answer. Only ask for
@@ -187,6 +221,15 @@ final class MossDirect {
         if reply.hasSuffix("?") || reply.hasSuffix("？") ||
             ["请登录","需要登录","验证码","无法继续","没有权限","请授权","已停止","请确认","需要你","permission denied","sign in"].contains(where:reply.contains) {
             return nil
+        }
+        if clickPending {
+            if ["无法","不确定","没有找到","没找到","看不到","看不清","不能","请问","哪个","哪一个","请指定",
+                "请告诉","需要确认","需要权限","请先","没权限","找不到","can't","cannot","which ","not visible"].contains(where:reply.contains) {
+                return nil
+            }
+            guard !requestedClick, recoveries < 2 else { throw Halt("本轮未收到实际点击动作，已停止重试。") }
+            recoveries += 1
+            return missingClickPrompt()
         }
         let missed = lookup && !hasLocalAction
         let progress = ["正在","接下来","我来查","我会继续","稍等","我先","马上查","let me","i’ll","i'll"]
@@ -237,7 +280,8 @@ final class MossDirect {
               snapshot: () async throws -> Data,
               perform: (DesktopAction, ScreenFingerprint) async throws -> String,
               refresh: (_ settleMilliseconds: Int, _ before: ScreenFingerprint) async throws -> ScreenFingerprint,
-              status: (String) -> Void) async throws -> String {
+              status: (String) -> Void,
+              resolve: (DesktopAction) async throws -> DesktopAction = { try await $0.resolvingTarget() }) async throws -> String {
         let prefix = "第\(steps)步 · "
         status(prefix + "看屏")
         try Task.checkCancellation()
@@ -247,17 +291,21 @@ final class MossDirect {
         } catch let error as DesktopAction.ArgumentFormat {
             guard case .available = repair, recoveries < 2, steps < 24, remaining > 0,
                   let call = pendingCall, let name = arguments["action"] as? String else { throw error }
-            repair = .requested(action: name, call: call)
+            repair = .requested(action: name, call: call, coordinates:false)
             recoveries += 1
             MossTrace.shared?.local(.argumentRepair, call: call)
             status(prefix + "等更正")
             return "\(name) 未执行。\(error.reason) 核对画面后仅更正同一动作一次，不要重做已执行的步骤。无法确认时用 finish 并设置 blocked 为 true。"
         }
-        if case let .requested(expected, original) = repair {
+        if case let .requested(expected, original, coordinates) = repair {
             guard let call = pendingCall, call != original else { throw Halt("仍在等待上一次操作的回执。") }
             if arguments["action"] as? String != expected {
                 guard case .finish(_, blocked: true) = decision else {
                     throw Halt("参数更正时更换了动作，已停止。")
+                }
+            } else if coordinates {
+                guard case let .action(command, _) = decision, command.target != nil, !command.isMessageSend else {
+                    throw Halt("未能确认点击位置，已停止。")
                 }
             }
             repair = .used
@@ -267,7 +315,7 @@ final class MossDirect {
         switch decision {
         case let .finish(raw, blocked):
             MossTrace.shared?.local(.finishing, call: pendingCall, value: blocked ? 1 : 0)
-            if !blocked && ((lookup && !hasLocalAction) || scrollPending) {
+            if !blocked && (clickPending || (lookup && !hasLocalAction) || scrollPending) {
                 guard let prompt = try recovery(after:"") else { throw Halt("未通过本机浏览器核实，停止查询。") }
                 return prompt
             }
@@ -279,7 +327,22 @@ final class MossDirect {
             action = nil
         case let .action(command, hasRemaining):
             unfinished = hasRemaining
-            action = try await command.resolvingTarget()
+            do {
+                action = try await resolve(command)
+            } catch let error as SemanticTarget.SearchLimit {
+                try Task.checkCancellation()
+                guard case .available = repair, !command.isMessageSend,
+                      command.isPrimaryClick || command.actionName == "right_click",
+                      command.target == nil, let call = pendingCall,
+                      recoveries < 2, steps < 24, remaining > 0 else { throw error }
+                repair = .requested(action:command.actionName,call:call,coordinates:true)
+                recoveries += 1
+                MossTrace.shared?.local(.labelLimit,call:call)
+                status(prefix + "复查位置")
+                let before = ScreenFingerprint(try await snapshot())
+                _ = try await refresh(0,before)
+                return "控件树过大，按名称定位未执行。请核对新画面，仅在原目标清晰且唯一时用同一动作和中心 x,y 更正一次，不传 target_label。不确定则用 finish 并设置 blocked 为 true。"
+            }
             try Task.checkCancellation()
         }
         let waiting = action == nil
@@ -304,6 +367,9 @@ final class MossDirect {
             defer { dispatched = nil }
             receipt = try await perform(action, before)
             attempts.record(action, on:before)
+            if action.isPrimaryClick || action.actionName == "right_click" || action.isMessageSend {
+                clickPending = false
+            }
             if action.isPoint { return receipt }
             hasLocalAction = true
             if action.actionName == "scroll", let lines = arguments["lines"] as? Int, lines < 0 { scrollPending = false }

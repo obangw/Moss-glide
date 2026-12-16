@@ -1,10 +1,10 @@
 # OpenSkydive
 
-**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.2](CHANGELOG.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.3](CHANGELOG.md)
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.5.2 can [draft and send chat replies](#chat-replies) in desktop apps and web chats.** Both modes also support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
+**OpenGlide 0.5.3 improves voice clicks and screen sharing.** Try “Click the search box” to use the current page. You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes also support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
 
 One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
@@ -137,7 +137,7 @@ The transparent overlay lets clicks pass through and leaves keyboard focus with 
 
 The client uses speech transcripts to distinguish turns and recognize lookup, scrolling and stop requests. Your spoken words stay out of the input field, overlay, and expanded history. Ending a session clears its local history.
 
-The app cannot undo input events already sent to macOS. Changing the display layout during sharing ends the session. Check the main display before reconnecting.
+The app cannot undo input events already sent to macOS. Display notifications leave sharing active while the main display, logical bounds and rotation stay the same. If any of those change, OpenGlide stops sharing and cancels the desktop task. The conversation continues with the current microphone setting. Check the main display, click the display button to share it again and give a new instruction.
 
 ## How a task runs
 
@@ -181,15 +181,15 @@ The client recognizes a small set of Chinese and English phrases. It treats othe
 
 OpenGlide prompts MOSS to use the local `desktop` tool for desktop actions and web lookups. Even if you give no URL, MOSS should search in your Mac’s browser. We haven’t verified a public API setting that disables MOSS’s hosted search.
 
-With desktop control and live video available, the bar shows **等待本轮响应 (Waiting for a reply)** when OpenGlide recognizes a new desktop request. If OpenGlide recognizes an explicit voice command, it makes one follow-up request for a reply only when MOSS has added the input to the conversation and reported `no_response` in `input.completed`.
+With desktop control and live video available, the bar shows **等待本轮响应 (Waiting for a reply)** when OpenGlide recognizes a new desktop request. If MOSS has recorded an explicit voice command but reports `no_response` in `input.completed`, OpenGlide can ask for a decision. For a direct click request, it can also ask once if MOSS answers or reports completion without issuing a click. Both cases share one follow-up for the missing click.
 
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
-2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It allows about 600 ms for video sampling before returning the tool result. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
+2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It waits one sampling interval plus 100 ms before returning the result. Direct mode requests a 250 ms interval through the [MOSS-Live API](https://platform.moss.cn/docs/reference/moss-live) and follows the interval reported by the server when available. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
 3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
 
 On supported servers, MOSS can use the read-only `wait_for_screen` tool for asynchronous observation. If registration fails, OpenGlide retries with `desktop` alone. After an action the client can send a changed frame once it settles. A bounded wait covers static pages and continuous animation.
 
-In full control mode MOSS can request a point or click by exact `target_label` instead of coordinates. OpenGlide uses macOS Accessibility locally to find a unique visible control in the front window, then checks its position again. It skips the action if the lookup is incomplete or ambiguous. The client does not upload the Accessibility tree.
+In full control mode MOSS can request a point or click by exact `target_label` instead of coordinates. OpenGlide uses macOS Accessibility locally to find a unique visible control in the front window, then checks its position again. Ambiguous matches stop the action. If a regular click lookup reaches its time or node limit, OpenGlide refreshes the screen and can request coordinates for the same action. This shares the single correction allowed for malformed arguments and excludes message submissions. The client does not upload the Accessibility tree.
 
 If the network falls behind, a new H.264 keyframe can replace older video frames still waiting to be sent. OpenGlide preserves audio, control messages and frames required to confirm an action.
 

@@ -2,6 +2,12 @@
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Setup guide](README.md)
 
+## OpenGlide 0.5.3 · 2026-12-16
+
+- Direct mode recognizes requests such as “Click the search box” as actions on the current screen. If MOSS gives a verbal answer or reports completion without a click, the client can request one more decision. Specify a unique target if the assistant asks for clarification.
+- Ordinary automatic clicks spend less time waiting for focus. Double-clicks recheck the target between presses. Cancellation releases the mouse button. Direct mode requests more frequent video sampling and can retry a missing keyframe once without repeating the click. NorthCUA checks the updated screen earlier.
+- Routine display notifications no longer end a conversation. Switching the main display, changing its logical bounds or rotating it stops sharing and cancels the task. The conversation and microphone setting stay active. Check the main display and click the display button to resume sharing.
+
 ## OpenGlide 0.5.2 · 2026-12-16
 
 - Both MOSS-Live direct control and the NorthCUA cascade can [draft or send chat replies](README.md#chat-replies) in desktop apps and web chats. Ask for a draft to leave a message unsent. An explicit send request can go through without another prompt in automatic mode.

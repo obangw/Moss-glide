@@ -46,6 +46,14 @@ import Foundation
                      seen: [1,2,3,4], did: [type])
     // Two stale local samples before the update must not consume model calls.
     try await verify([1,1,1,2], [request(click), done], seen: [1,2], did: [click])
+    for changed in [true,false] {
+        var elapsed = 0, calls = 0, dispatched = 0
+        let paced = NorthLoop(snapshot: { Data([changed && elapsed > 0 ? 2 : 1]) },
+            decide: { _,_,_,_,_ in calls += 1; return calls == 1 ? request(click) : done },
+            perform: { _ in dispatched += 1; return "OK" }, status: { _ in }, delay: { elapsed += $0 })
+        _ = try await paced.run(goal:"点击",key:"mock")
+        precondition(calls == 2 && dispatched == 1 && elapsed == (changed ? 210 : 1560))
+    }
     try await verify([1,2,3,4,5], [.wait, .unstructured("正在核对"), .finish("未完成", false), request(tab), done],
                      seen: [1,2,3,4,5], did: [tab])
     try await verify([1], [.blocked("需要登录")], seen: [1], did: [], result: "需要登录")

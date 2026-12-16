@@ -78,6 +78,7 @@ final class Session: ObservableObject {
         }
     }
     private var pendingFrame: UUID?
+    private var actionFrameQueued = false
     private var deliveredFrame: ScreenFingerprint?
     var receiptTimeout: TimeInterval = 15
     var directTimeLimit = MossDirect.maximumDuration
@@ -196,7 +197,7 @@ final class Session: ObservableObject {
     @Published var draft = ""
     @Published var muted = false
     @Published var sharing = false
-    enum ScreenPhase { case idle, waitingForAccess, starting, sending, sent, local, failed }
+    enum ScreenPhase { case idle, waitingForAccess, starting, sending, sent, local, failed, displayChanged }
     @Published private(set) var screenPhase: ScreenPhase = .idle
     private var frameTimeout: Task<Void,Never>?
     private var diagnostic: ScreenIO?
@@ -480,6 +481,15 @@ final class Session: ObservableObject {
     }
 
     var screenStarting: Bool { screenPhase == .waitingForAccess || screenPhase == .starting }
+    func displayParametersChanged(_ current: CaptureDisplay = .current) {
+        guard let capture else { return }
+        guard capture.display != current else {
+            MossTrace.shared?.local(.displayUnchanged)
+            return
+        }
+        screenFailed(CaptureDisplay.changed)
+    }
+
     var screenSummary: String {
         switch screenPhase {
         case .idle: return "未共享主屏"
@@ -487,6 +497,7 @@ final class Session: ObservableObject {
         case .starting: return "等待主屏画面"
         case .sending: return "正在发送首帧"
         case .failed: return "共享未启动"
+        case .displayChanged: return "请重新共享主屏"
         case .local: return paused ? "控制暂停" : "仅 CUA 截图"
         case .sent:
             if paused { return "控制暂停" }
@@ -599,9 +610,11 @@ final class Session: ObservableObject {
     }
 
     private func screenFailed(_ message:String) {
-        MossTrace.shared?.local(.screenFailed)
+        let changed = message == CaptureDisplay.changed
+        MossTrace.shared?.local(changed ? .displayChanged : .screenFailed)
+        if changed { stopDesktop() }
         stopScreen()
-        screenPhase = .failed
+        screenPhase = changed ? .displayChanged : .failed
         status = message
         compact = false
         log(message,.system)
@@ -1147,6 +1160,13 @@ final class Session: ObservableObject {
     /// Only its own write completion can release the pending tool result.
     func sendActionFrame(_ id: UUID, _ bytes: Data, _ fingerprint: ScreenFingerprint) {
         guard mode == .live, sharing, screenPhase == .sent else { return }
+        guard pendingFrame == id, !actionFrameQueued else {
+            // A late IDR may still be referenced by following video frames.
+            // It must never release a tool result or replace its evidence.
+            socket?.sendVideo(bytes,keyFrame:true)
+            return
+        }
+        actionFrameQueued = true
         socket?.sendVideo(bytes,keyFrame:true) { [weak self] in
             if self?.pendingFrame == id {
                 MossTrace.shared?.local(.frameSent, call: self?.currentCall, value: bytes.count)
@@ -1163,21 +1183,36 @@ final class Session: ObservableObject {
         let id = UUID()
         MossTrace.shared?.local(.actionFrame, call: call)
         pendingFrame = id
+        actionFrameQueued = false
+        deliveredFrame = nil
         let source = capture
         defer { source?.cancelActionFrame(id) }
-        #if TESTING
-        if let requestFrameOverride { requestFrameOverride(id) }
-        #endif
-        source?.requestActionFrame(id,readiness:readiness)
+        func requestFrame() {
+            #if TESTING
+            if let requestFrameOverride { requestFrameOverride(id); return }
+            #endif
+            source?.requestActionFrame(id,readiness:readiness)
+        }
+        requestFrame()
+        var retried = false
         // Preserve the 2.5 s allowance for keyframe encoding and socket write.
         while FrameReadiness.now < readiness.deadline + 2.5 {
             try checkTask(call)
             if let deliveredFrame {
                 // Leave one requested sampling period for MOSS to observe the
                 // new keyframe. A socket write alone isn't a decode receipt.
-                try await Task.sleep(for:.milliseconds(MossClient.videoSampleMilliseconds + 100))
+                guard let socket else { throw CancellationError() }
+                try await Task.sleep(for:.milliseconds(socket.videoSampleMilliseconds + 100))
                 try checkTask(call)
                 return deliveredFrame
+            }
+            // VideoToolbox may drop a forced frame or produce a non-IDR.
+            // Retry encoding once within the same budget, never a desktop
+            // action or a write already in progress on the socket.
+            if !retried, !actionFrameQueued, FrameReadiness.now >= readiness.deadline + 0.4 {
+                retried = true
+                MossTrace.shared?.local(.frameRetry, call:call)
+                requestFrame()
             }
             try await Task.sleep(for:.milliseconds(25))
         }
@@ -1223,6 +1258,18 @@ final class Session: ObservableObject {
         try checkTask(call)
     }
 
+    // Allow the window server to settle after moving the toolbar or
+    // restoring focus. Repeated clicks on a stable desktop need only yield
+    // briefly for queued takeover, voice and focus events.
+    private var panelReadyAt: TimeInterval = 0
+    func panelDidMove(at now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        panelReadyAt = now + 0.14
+    }
+    func inputDelay(for action: DesktopAction, at now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Int {
+        guard automatic, action.target != nil, !action.isMessageSend else { return 140 }
+        return max(16, min(140, Int(ceil((panelReadyAt - now) * 1000))))
+    }
+
     private func applyDesktop(_ action: DesktopAction, call: String, expectedScreen: ScreenFingerprint? = nil,
                               observedSpeech: UInt64, observation: ScreenFingerprint?,
                               willDispatch: () -> Void = {}) async throws -> String {
@@ -1263,7 +1310,9 @@ final class Session: ObservableObject {
         }
         let pid = frontmostPID()
         if action.needsAccessibility {
-            try await Task.sleep(for:.milliseconds(140))
+            let delay = inputDelay(for:action)
+            MossTrace.shared?.local(.inputDelay, call:call, value:delay)
+            try await Task.sleep(for:.milliseconds(delay))
             guard pid != nil, pid == frontmostPID() else {
                 throw NorthError("前台应用发生变化，未执行。")
             }
@@ -1280,6 +1329,10 @@ final class Session: ObservableObject {
             }
         }
         try checkTask(call)
+        if let capture, !capture.display.isCurrent {
+            screenFailed(CaptureDisplay.changed)
+            throw CancellationError()
+        }
         try delivery.reserve(action,front:frontmostPID())
         willDispatch()
         let actual = try await performDesktop(action)

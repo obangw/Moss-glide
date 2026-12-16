@@ -48,6 +48,12 @@ struct SemanticTarget {
         var errorDescription: String? { "当前窗口没有唯一可验证的安全控件，未执行。请重新核对画面，禁止猜测位置。" }
     }
 
+    /// Separate an exhausted search from an ambiguous or unsafe hit. Only
+    /// the former can ask for a new visual decision before any input.
+    struct SearchLimit: LocalizedError {
+        var errorDescription: String? { "当前窗口控件过多，无法按名称定位，未执行。" }
+    }
+
     static func unique<T>(_ matches: [T]) throws -> T {
         guard matches.count == 1, let only = matches.first else { throw Failure() }
         return only
@@ -65,7 +71,7 @@ struct SemanticTarget {
         var index = 0
         while index < queue.count {
             try Task.checkCancellation()
-            guard ProcessInfo.processInfo.systemUptime < deadline else { throw Failure() }
+            guard ProcessInfo.processInfo.systemUptime < deadline else { throw SearchLimit() }
             let node = queue[index]
             index += 1
             guard let role = try visibleRole(node, pid:pid) else { continue }
@@ -80,8 +86,8 @@ struct SemanticTarget {
                 let status = AXUIElementCopyAttributeValues(node, attribute as CFString, 0,
                                                             limit - queue.count + 1, &values)
                 if status == .attributeUnsupported || status == .noValue { continue }
-                guard status == .success, let children = values as? [AXUIElement],
-                      queue.count + children.count <= limit else { throw Failure() }
+                guard status == .success, let children = values as? [AXUIElement] else { throw Failure() }
+                guard queue.count + children.count <= limit else { throw SearchLimit() }
                 queue.append(contentsOf: children)
                 break
             }

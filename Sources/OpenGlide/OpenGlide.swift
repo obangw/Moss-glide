@@ -66,6 +66,7 @@ final class GlideApp: NSObject, NSApplicationDelegate {
             if panel.isKeyWindow {
                 panel.orderOut(nil)
                 panel.orderFrontRegardless()
+                self?.s.panelDidMove()
             }
         }
         s.reveal = { [weak self] in self?.show() }
@@ -115,8 +116,13 @@ final class GlideApp: NSObject, NSApplicationDelegate {
     }
 
     @objc private func displaysChanged() {
-        if s.sharing || s.screenStarting { s.stop(reason: "显示器布局改变，已停止共享。请重新开始。") }
-        resize(s.compact)
+        s.displayParametersChanged()
+        if s.isReady { overlay.show() }
+        // Preserve a user-dragged or deliberately relocated toolbar. A Dock
+        // or menu change must not snap it back on top of a pending click.
+        if let area = NSScreen.screens.first?.visibleFrame, !area.contains(panel.frame) {
+            resize(s.compact)
+        }
     }
 
     @objc func show() {
@@ -138,14 +144,18 @@ final class GlideApp: NSObject, NSApplicationDelegate {
                             width:abs(a.x-b.x)+24, height:abs(a.y-b.y)+24)
         let normal = CGRect(x:safe.midX-panel.frame.width/2,y:safe.minY+14,
                             width:panel.frame.width,height:panel.frame.height)
+        guard panel.frame.intersects(target) else { return }
+        let old = panel.frame
         if normal.intersects(target) {
             panel.setFrameOrigin(CGPoint(x:normal.minX,y:safe.maxY-panel.frame.height-16))
-        } else if panel.frame.intersects(target) { panel.setFrameOrigin(normal.origin) }
+        } else { panel.setFrameOrigin(normal.origin) }
+        if panel.frame != old { s.panelDidMove() }
     }
 
     private func resize(_ compact: Bool) {
         let size = compact ? GlideRoot.small : GlideRoot.standard
         let old = panel.frame
+        defer { if panel.frame != old { s.panelDidMove() } }
         let area = NSScreen.screens.first?.visibleFrame ?? old
         if compact {
             panel.setFrame(CGRect(x: area.midX-size.width/2,y:area.minY+14,

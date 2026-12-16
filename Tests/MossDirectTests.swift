@@ -123,6 +123,9 @@ final class DirectFixture {
     do {
         let f = DirectFixture()
         defer { f.session.stop() }
+        let media = f.socket.events.first { $0["action"] as? String == "media.configure" }
+        precondition((media?["video"] as? JSON)?["interval_ms"] as? Int == 250)
+        precondition(f.client.videoSampleMilliseconds == 250)
         let update = f.socket.events.first { $0["action"] as? String == "session.update" }!["session"] as! JSON
         let body = String(decoding:try JSONSerialization.data(withJSONObject:update),as:UTF8.self)
         precondition(!body.lowercased().contains("north") && !body.contains("moss-synthetic"))
@@ -142,7 +145,7 @@ final class DirectFixture {
         // A normal heartbeat and a late keyframe from a different action must not unlock the result.
         f.client.sendVideo(Data([3]),keyFrame:true)
         f.actionFrame(UUID(),Data([4]))
-        f.socket.sentCallbacks.removeFirst()()
+        precondition(f.socket.sentCallbacks.isEmpty)
         try await Task.sleep(for:.milliseconds(55))
         precondition(f.outputs.count == initial)
         f.screenID = 2

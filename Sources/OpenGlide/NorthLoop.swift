@@ -134,7 +134,14 @@ struct NorthLoop {
                 report("复查")
                 // Poll locally for a delayed page update before asking NorthCUA
                 // again. An unchanged frame is evidence, not proof of failure.
-                let intervals = action.isPoint ? [180] : (action.opensApplication ? [850,650,1100] : [390,420,750])
+                let intervals: [Int]
+                if action.isPoint { intervals = [180] }
+                else if action.opensApplication { intervals = [850,650,1100] }
+                else if action.target != nil && !action.isMessageSend {
+                    // Look once after a 5–6 fps capture interval. Keep the same
+                    // later checkpoints and overall budget on slow pages.
+                    intervals = [210,180,420,750]
+                } else { intervals = [390,420,750] }
                 for ms in intervals {
                     (jpeg, screen) = try await observe(after:ms)
                     if !before.resembles(screen) { break }
