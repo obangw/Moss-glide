@@ -46,7 +46,7 @@ import Foundation
     let unsafe: [JSON] = [
         ["action":"unknown","remaining":2], ["action":"type","text":"a\nb","remaining":false],
         ["action":"open_url","url":"file:///private","x":10],
-        ["action":"open_app","app":"file:///Applications/Example.app"], ["action":"hotkey","key":"cmd+v"]
+        ["action":"open_app","app":"file:///Applications/Example.app"], ["action":"hotkey","key":"cmd+invalid"]
     ]
     for args in unsafe {
         let result = try? await run(MossDirect(), args)

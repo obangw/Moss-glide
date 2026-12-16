@@ -28,13 +28,17 @@ import Foundation
         ["action":"click","target_label":"查\u{202E}询"],
         ["action":"click","target_label":"   "],
         ["action":"click","target_label":String(repeating:"a", count:129)],
-        ["action":"click","target_label":"删除记录"],
-        ["action":"click","target_label":"Send message"]
+        ["action":"click","target_label":"输入密码"],
+        ["action":"click","target_label":"Password"],
+        ["action":"double_click","target_label":"Send message"]
     ]
     for args in invalid { precondition((try? parse(args)) == nil) }
     let first = try parse(["action":"click","target_label":"Search"])
     let retry = try parse(["action":"double_click","target_label":" search "])
     precondition(first.sameOperation(as:retry))
+    let send = try parse(["action":"send_message","target_label":"发送"])
+    let english = try parse(["action":"click","target_label":"Send message"])
+    precondition(send.isMessageSend && english.isMessageSend)
     let display = CGRect(x:0, y:0, width:1440, height:900)
     let button = CGRect(x:400, y:200, width:120, height:30)
     func match(_ name: String, _ labels: [String], role: String = "AXButton",

@@ -2,6 +2,12 @@
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Setup guide](README.md)
 
+## OpenGlide 0.5.2 · 2026-12-16
+
+- Both MOSS-Live direct control and the NorthCUA cascade can [draft or send chat replies](README.md#chat-replies) in desktop apps and web chats. Ask for a draft to leave a message unsent. An explicit send request can go through without another prompt in automatic mode.
+- OpenGlide can click **Send** or use `Enter`, `Cmd+Enter` or `Ctrl+Enter`. Check the recipient and the outgoing message in the conversation. Sending behavior varies by app and settings.
+- Right-clicks and common keyboard shortcuts now work across apps. All apps remain enabled by default. You can still set an allowlist, review each action or stop the session with `⌃⌥.`. Password field and Secure Input checks remain in place.
+
 ## OpenGlide 0.5.1 · 2026-12-16
 
 - MOSS-Live direct control and the NorthCUA cascade now default to **所有应用 (All apps)**. The original 25-app limit on launches, mouse actions and keyboard input is gone. Open apps by name or use a bundle ID such as `com.apple.Dictionary` to distinguish apps with the same name.

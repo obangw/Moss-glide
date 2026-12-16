@@ -106,7 +106,9 @@ struct NorthLoop {
                 waits = unchanged ? waits + 1 : 0
                 guard waits <= 3 else { return progress.partial("多次等待后页面仍无变化，请检查页面是否可用。") }
                 progress.history.append("\(step). " + (unchanged ? "等待后画面仍相同，请尝试其他可行路径。" : "等待后画面有变化，请继续核对。"))
-            case let .action(action, detail):
+            case let .action(command, detail):
+                let action = try await command.resolvingTarget()
+                try check()
                 if progress.attempts.wouldReplay(action, on:screen) {
                     repairs += 1
                     guard repairs <= 2 else {
@@ -143,7 +145,8 @@ struct NorthLoop {
                     stalls = 0
                     repairs = 0
                 } else { stalls += 1 }
-                let feedback = action.isPoint ? "已标注，继续处理其他要求。" :
+                let feedback = action.isMessageSend ? MessageDelivery.verification :
+                    action.isPoint ? "已标注，继续处理其他要求。" :
                     (changed ? "画面已变化，核对结果并继续剩余目标。" : "画面暂无明显变化。先核对焦点或加载状态，避免重复该操作。")
                 progress.history[progress.history.count-1] = "\(step). \(detail) → \(actual) · \(feedback)"
             }

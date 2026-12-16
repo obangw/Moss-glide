@@ -44,7 +44,7 @@ final class MossTrace {
         "conversation.item.created", "error"
     ]
     private static let tools = ["desktop", "wait_for_screen", "north_cua", "web_search", "WebSearch"]
-    private static let operations = ["point", "move", "click", "double_click", "drag",
+    private static let operations = ["point", "move", "click", "double_click", "right_click", "send_message", "drag",
                                      "scroll", "type", "hotkey", "open_app", "open_url", "wait", "finish"]
     private let sink: (String) -> Void
     private let start = ProcessInfo.processInfo.systemUptime
@@ -88,7 +88,7 @@ final class MossTrace {
         let groups: [(Stage, [String])] = [
             (.permission, ["辅助功能", "屏幕录制"]), (.focus, ["前台应用", "焦点", "目标窗口", "目标控件"]),
             (.extraArguments, ["多余参数"]), (.badArguments, ["参数", "字段", "范围内的整数", "滚动行数", "任务报告", "识别桌面动作"]),
-            (.unsupported, ["允许列表", "白名单", "默认浏览器", "找不到应用", "同名应用"]),
+            (.unsupported, ["快捷键", "白名单", "默认浏览器", "找不到应用", "同名应用"]),
             (.safety, ["禁止", "安全", "密钥", "阻止", "拒绝", "网址"]), (.frameTimeout, ["画面未能"]),
             (.stalled, ["画面仍未变化", "没有变化", "相同画面"]), (.timeout, ["上限", "时限"])
         ]

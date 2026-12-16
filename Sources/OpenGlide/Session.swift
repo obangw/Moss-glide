@@ -103,6 +103,7 @@ final class Session: ObservableObject {
     private var speechEpoch: UInt64 = 0
     private var revisedNorth: NorthProgress?
     private var inputTurn: UInt64 = 0
+    private var delivery = MessageDelivery()
     private var dispatchedTurn: UInt64?
     private var activeTask: (id: String?, revision: Int, progress: NorthProgress)?
     @Published private(set) var currentActivity = ""
@@ -810,6 +811,7 @@ final class Session: ObservableObject {
         guard !paused else { return }
         MossTrace.shared?.local(voice ? .inputVoice : .inputText)
         inputTurn &+= 1
+        delivery.begin(content, refining:refining != nil || revisedNorth != nil)
         hasUserInput = true
         if route == .moss && screen && control {
             // The first voice fragment already retired the previous turn.
@@ -856,6 +858,7 @@ final class Session: ObservableObject {
         voiceTurns.removeAll()
         revisedNorth = nil
         inputTurn = 0
+        delivery = MessageDelivery()
         dispatchedTurn = nil
         currentActivity = ""
         cancelScreenTest()
@@ -1224,6 +1227,10 @@ final class Session: ObservableObject {
                               observedSpeech: UInt64, observation: ScreenFingerprint?,
                               willDispatch: () -> Void = {}) async throws -> String {
         try await waitForVoice(call)
+        try delivery.check(action,front:frontmostPID())
+        if let value = action.reviewText, [key,northKey].compactMap({ try? MossAccess.token($0) }).contains(where:value.contains) {
+            throw NorthError("拒绝输入包含 API 密钥的内容。")
+        }
         if !automatic && !action.isPoint {
             approved = nil
             MossTrace.shared?.local(.review, call: call)
@@ -1261,18 +1268,19 @@ final class Session: ObservableObject {
                 throw NorthError("前台应用发生变化，未执行。")
             }
         }
-        if observedSpeech != speechEpoch {
-            // Never resume a pre-interruption pointer/keyboard decision against
-            // a changed screen. Recheck after the last suspension point.
+        if observedSpeech != speechEpoch || action.isMessageSend {
+            // Recheck the conversation even if no one spoke. A notification
+            // or a window change can replace the recipient in the same app.
             try await waitForVoice(call)
             let checked = speechEpoch
             let latest = ScreenFingerprint(try await directSnapshot(call))
             guard checked == speechEpoch, observation?.resembles(latest) == true,
                   !action.needsAccessibility || pid == frontmostPID() else {
-                throw NorthError("插话后画面或目标已变化，已停止原操作。")
+                throw NorthError(action.isMessageSend ? "发送前画面或目标已变化，未发送。" : "插话后画面或目标已变化，已停止原操作。")
             }
         }
         try checkTask(call)
+        try delivery.reserve(action,front:frontmostPID())
         willDispatch()
         let actual = try await performDesktop(action)
         try checkTask(call)

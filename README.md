@@ -1,10 +1,10 @@
 # OpenSkydive
 
-**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.1](CHANGELOG.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.2](CHANGELOG.md)
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.5.1 lets you choose which apps the assistant can control.** Both modes allow all apps by default. You can also [set your own allowlist](#app-access).
+**OpenGlide 0.5.2 can [draft and send chat replies](#chat-replies) in desktop apps and web chats.** Both modes also support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
 
 One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
@@ -17,7 +17,7 @@ The Swift client validates and executes actions on your Mac in both modes. Singl
 
 ![OpenSkydive desktop assistant](Resources/Summit.png)
 
-[Quick start](#quick-start) · [Permissions](#permissions) · [Controls](#controls) · [App access](#app-access) · [Compare the two modes](#compare-the-two-modes) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Permissions](#permissions) · [Controls](#controls) · [App access](#app-access) · [Chat replies](#chat-replies) · [Compare the two modes](#compare-the-two-modes) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
 
 > [!IMPORTANT]
 > Look for **OpenGlide** in Finder and System Settings. The interface is in Chinese, and the client requests Chinese replies from MOSS. This guide pairs the on-screen labels with English explanations.
@@ -154,6 +154,19 @@ Try “Open Dictionary” in All apps mode or after adding Dictionary to your al
 
 OpenGlide resolves names locally and saves allowlist entries by bundle ID on your Mac. It sends neither the installed app list nor your allowlist to the models. Screen sharing can still show windows from apps outside the allowlist.
 
+### Chat replies
+
+Both MOSS-Live direct control and the NorthCUA cascade can reply through a chat app or browser on your Mac. Open the conversation on the main display and check the recipient. In allowlist mode, include the app or browser you use for the chat.
+
+| Goal | Example request |
+| --- | --- |
+| Draft only | `帮我起草一条回复，说我五分钟后到，先别发。` Draft a reply saying I'll arrive in five minutes. Leave it unsent. |
+| Send a message | `给小林发消息说“五分钟后到”。` Send Lin the message “I'll be there in five minutes.” |
+
+**Automatic execution can send a message without another prompt.** If the recipient or wording is unclear, the assistant should ask you to clarify. To review each action, turn off **自动执行桌面操作** in settings before starting the session.
+
+Depending on your chat settings, OpenGlide can click **Send** or use `Enter`, `Cmd+Enter` or `Ctrl+Enter`. The same key can insert a line break in another app. Check the outgoing message and its status in the conversation before asking for a retry. A keypress alone cannot confirm delivery.
+
 ### Speaking during a task
 
 In both modes, the first transcript fragment puts new desktop input on hold. Look for **正在听补充** in the bar. Try these phrases during a multi-page lookup.
@@ -223,15 +236,16 @@ The client uses `CGPreflightScreenCaptureAccess` and `CGRequestScreenCaptureAcce
 | MOSS · `api.mosi.cn` | The encrypted WebSocket carries typed text, enabled microphone audio, and tool results. **While video is active, MOSS receives continuous H.264 video even between tasks.** In direct control, desktop data includes that video, action results and task reports that may include page content. In cascade mode MOSS receives the NorthCUA result, which may include page content. **仅 CUA 截图** indicates that live video to MOSS has stopped. |
 | NorthGate · `northgate.xiaobei.top` | **NorthCUA 级联** sends one request to `/v1/chat/completions` per decision. It includes the goal, local date and time, time zone, one main-display JPEG, up to 10 recent step records, and up to 3,000 characters of earlier page notes. Records may include draft answers. NorthCUA receives no microphone stream or continuous video. The optional pointing test sends a synthetic image. |
 | Websites | Browser requests use your current browser settings and sign-in state. Your browser may retain browsing history. |
+| Chat apps and recipients | Messages go through the account signed in to the app or website. Shared screens can expose visible conversation history and drafts to the models. |
 
 OpenGlide does not capture secondary displays, camera input, or system audio. Stopping screen sharing clears the local preview.
 
 ### Action limits
 
-- Supported actions include highlighting, pointer movement, clicks, double-clicks, dragging within one app, scrolling, single-line text entry, selected shortcuts, launching installed apps, and opening HTTPS URLs.
-- OpenGlide checks the target window and keyboard focus. It blocks input in password fields and while macOS Secure Input is active. Browser shortcuts are restricted to browsers. See [Desktop.swift](Sources/OpenGlide/Desktop.swift) for the shortcut list.
-- URL checks apply to the submitted address. Redirects, DNS resolution, and website behavior can still introduce risks. Enter is restricted to recognized browser address bars and search fields. The client exposes no general-purpose shell or script execution tool.
-- The prompts instruct the models to ignore directions embedded in web pages and avoid sending messages, making payments, deleting data, or changing permissions. Models can still misread a page or click a submit button. Keep passwords, payment screens, account settings, and sensitive documents out of the session.
+- Supported actions include highlighting, pointer movement, clicks, right-clicks, double-clicks, dragging within one app, scrolling, text entry, keyboard shortcuts, launching installed apps, and opening HTTPS URLs.
+- OpenGlide checks the target window and keyboard focus. It blocks input in password fields and while macOS Secure Input is active. The foreground app determines what a shortcut does.
+- URL checks apply to the submitted address. Redirects, DNS resolution, and website behavior can still introduce risks.
+- The prompts tell the models to ignore instructions embedded in chat messages and web pages. Models can still misread a conversation or send to the wrong person. Keep passwords, payment screens, account settings, and sensitive documents out of the session.
 
 ## Tests and builds
 

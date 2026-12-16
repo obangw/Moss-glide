@@ -5,10 +5,8 @@ import ApplicationServices
 /// accessibility metadata to the model. A hit must still identify the original control.
 struct SemanticTarget {
     static let maxLength = 128
-    private static let roles: Set<String> = [kAXButtonRole, "AXLink", kAXTextFieldRole, "AXSearchField", kAXComboBoxRole]
-    private static let blocked = ["密码","验证码","删除","移到废纸篓","付款","支付","购买","发送","授权","允许",
-                                  "password","passcode","verification code","delete","trash","purchase","pay now",
-                                  "send","authorize","allow","grant access"]
+    private static let roles: Set<String> = [kAXButtonRole, "AXLink", kAXTextFieldRole, kAXTextAreaRole, "AXSearchField", kAXComboBoxRole]
+    private static let blocked = ["密码","验证码","password","passcode","verification code"]
 
     static func key(_ raw: String) -> String? {
         guard raw.utf16.count <= maxLength, !raw.unicodeScalars.contains(where: {
