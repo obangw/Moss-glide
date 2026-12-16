@@ -14,11 +14,36 @@ final class MossTrace {
         case replyIgnored, replyEnded, recovery, review, toolsReady, directControl, automatic
         case screenFPS, screenSize, frameAge, staleEvent, skipped, screenFailed, missingInput, busy
         case argumentRepair, handoffPending, handoffMatched, handoffRejected
+        case resumeRequested, heldTool
         case displayUnchanged, displayChanged, inputDelay, sampleInterval, frameRetry, missingClick, labelLimit
     }
 
+    // System Settings can restart the app without its command-line arguments.
+    // A diagnostic launch can explicitly opt in to ONE more launch within
+    // ten minutes. Only the timestamp is saved, never a user-provided path.
+    static func traceOutput(arguments: [String], defaults: UserDefaults, now: Date, directory: URL) -> FileHandle? {
+        let key = "OpenGlideTraceNextLaunch"
+        let pending = defaults.object(forKey:key) as? Date
+        if pending != nil { defaults.removeObject(forKey:key) }
+        if arguments.contains("--moss-trace") {
+            if arguments.contains("--moss-trace-relaunch") { defaults.set(now,forKey:key) }
+            return .standardOutput
+        }
+        guard let pending, (0..<600).contains(now.timeIntervalSince(pending)) else { return nil }
+        let file = directory.appendingPathComponent("OpenGlide-trace-" + UUID().uuidString + ".jsonl")
+        let fd = open(file.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return nil }
+        return FileHandle(fileDescriptor:fd,closeOnDealloc:true)
+    }
+
     static let shared: MossTrace? = {
+        #if TESTING
         guard CommandLine.arguments.contains("--moss-trace") else { return nil }
+        let output = FileHandle.standardOutput
+        #else
+        guard let output = traceOutput(arguments:CommandLine.arguments, defaults:.standard,
+                                       now:Date(), directory:FileManager.default.temporaryDirectory) else { return nil }
+        #endif
         let queue = DispatchQueue(label: "OpenGlide.MossTrace", qos: .utility)
         let slots = DispatchSemaphore(value: 128)
         return MossTrace { line in
@@ -27,7 +52,7 @@ final class MossTrace {
             guard slots.wait(timeout: .now()) == .success else { return }
             queue.async {
                 defer { slots.signal() }
-                try? FileHandle.standardOutput.write(contentsOf: Data((line + "\n").utf8))
+                try? output.write(contentsOf: Data((line + "\n").utf8))
             }
         }
     }()
@@ -138,12 +163,14 @@ final class MossTrace {
         row["task"] = alias("task", data["task_id"])
         if let status = data["status"] ?? response["status"] ?? data["state"] {
             row["status"] = category(status, ["completed", "failed", "cancelled", "canceled",
-                                               "in_progress", "interrupted", "pending", "running", "incomplete"])
+                                               "in_progress", "interrupted", "aborted", "pending", "running", "incomplete"])
         }
         if action == "error" || (data["error"] != nil && !(data["error"] is NSNull) && data["error"] as? String != "") {
             let code = (data["error"] as? JSON)?["code"] ?? data["code"] ?? data["error"]
             row["error"] = category(code, ["invalid_tools", "invalid_request", "rate_limit_exceeded",
-                                            "invalid_request_error", "server_error", "unauthorized", "timeout"])
+                                            "invalid_request_error", "server_error", "unauthorized", "timeout",
+                                            "invalid_response_request", "unknown_response", "response_queue_full",
+                                            "invalid_item", "tool_task_conflict", "unknown_tool_task"])
         }
         switch action {
         case "video.state", "mic_state":

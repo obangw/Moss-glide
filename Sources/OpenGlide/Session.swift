@@ -358,9 +358,22 @@ final class Session: ObservableObject {
                 if turn.expectsAction { self.log("本轮语音没有关联到可执行的回复，请重新发出指令。", .system) }
             }
         }
-        client.expectsContinuation = { [weak self] answer in
-            guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return false }
-            return turn.expectsContinuation(after:answer)
+        client.followUp = { [weak self] answer in
+            guard let self, self.generation == epoch, self.mode == .live, self.hasUserInput,
+                  self.control, !self.paused, self.sharing, self.screenPhase == .sent, self.desktopAvailable,
+                  let turn = self.direct, turn.pendingCall == nil else { return .stop }
+            let policy = turn.followUp(after:answer)
+            // Near the task deadline, allow an incoming decision but do
+            // not queue new work that cannot reasonably finish in time.
+            return policy == .resume && turn.remaining < 2 ? .passive : policy
+        }
+        client.onHeldTool = { [weak self] id in
+            guard let self, self.generation == epoch, self.mode == .live, self.hasUserInput,
+                  self.control, !self.paused, self.sharing, self.screenPhase == .sent, self.desktopAvailable,
+                  !self.busy, let turn = self.direct, turn.steps > 0, turn.followUp(after:"") != .stop,
+                  (try? turn.begin(id)) != nil else { return false }
+            self.awaitReceipt(turn, call:id)
+            return true
         }
         client.onHandoffChanged = { [weak self] waiting in
             guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return }
@@ -793,7 +806,8 @@ final class Session: ObservableObject {
 
     private func awaitDecision(_ turn: MossDirect, waitingForRun: Bool = false) {
         MossTrace.shared?.local(.waitingReply, value: turn.steps)
-        activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · 等下一步")
+        let waiting = waitingForRun ? "等后续回复" : "等下一步"
+        activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · \(waiting)")
         watchdog?.cancel()
         // Only server events decide when a response ends. Speech, silence
         // and captions do not start or extend a separate decision timer.
@@ -1153,20 +1167,22 @@ final class Session: ObservableObject {
             }
             guard !Task.isCancelled, self.actionSequence == sequence, self.currentCall == call else { return }
             self.clearExecution()
-            if self.direct === turn {
-                self.activity("第\(turn.steps)步 · 等回执")
-                // No more actions until the server acknowledges this exact result.
-                let limit = min(self.receiptTimeout, turn.remaining)
-                self.watchdog = Task { [weak self, weak turn] in
-                    try? await Task.sleep(for:.seconds(limit))
-                    guard !Task.isCancelled, let self, let turn, self.direct === turn,
-                          turn.pendingCall == call else { return }
-                    MossTrace.shared?.local(.timeout, call: call)
-                    self.cancelDirect()
-                    self.log("等待 MOSS 操作回执超时，已停止本次任务。", .system)
-                }
-            }
+            if self.direct === turn { self.awaitReceipt(turn, call:call) }
             self.result(call,response)
+        }
+    }
+
+    private func awaitReceipt(_ turn: MossDirect, call: String) {
+        activity("第\(turn.steps)步 · 等回执")
+        watchdog?.cancel()
+        let limit = min(receiptTimeout, turn.remaining)
+        watchdog = Task { [weak self, weak turn] in
+            try? await Task.sleep(for:.seconds(limit))
+            guard !Task.isCancelled, let self, let turn, self.direct === turn,
+                  turn.pendingCall == call else { return }
+            MossTrace.shared?.local(.timeout, call: call)
+            self.cancelDirect()
+            self.log("等待 MOSS 操作回执超时，已停止本次任务。", .system)
         }
     }
 

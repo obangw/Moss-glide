@@ -172,7 +172,7 @@ private func syntheticLivePage(width: Int, height: Int, page: LivePage, titles: 
         probe.submitted = nil
         turn.received(id)
     }
-    client.expectsContinuation = { turn.expectsContinuation(after:$0) }
+    client.followUp = { turn.followUp(after:$0) }
     client.onDesktopReplyEnded = { [weak client] completed, answer in
         guard probe.prompted, probe.call == nil, turn.pendingCall == nil, probe.page != .bottom else { return }
         if completed, let prompt = try? turn.initialPrompt(after:answer) {

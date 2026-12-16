@@ -419,11 +419,26 @@ final class DirectFixture {
         f.acknowledge()
         f.startReply("progress",fromRequest:true)
         f.endReply("progress","我打开了网页，稍等。")
-        // The initial missed query merits one check. After a tool has
-        // run its acknowledged call_ids request is the only continuation.
+        // The initial missed query and a later unfulfilled scroll are
+        // distinct. The ended run must not send input, but the goal lives.
         f.call("too-late",scroll)
         precondition(f.replies == 2 && !f.session.busy && f.actions == ["open_url"])
-        precondition(f.session.currentActivity.isEmpty)
+        precondition(!f.session.currentActivity.isEmpty)
+        try await f.waitUntil { f.replies == 3 }
+        let decision = f.socket.events.last!["response"] as! JSON
+        precondition(decision["instructions"] != nil && decision["call_ids"] == nil)
+        f.startReply("continue-scroll",fromRequest:true)
+        f.call("local-scroll",scroll)
+        try await f.waitUntil { f.frames.count == 2 }
+        f.screenID = 3
+        f.actionFrame(f.frames[1],Data([2]))
+        f.socket.sentCallbacks.removeFirst()()
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        f.call("verified",finish)
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        precondition(f.actions == ["open_url","scroll"] && f.replies == 5 && f.session.currentActivity.isEmpty)
         precondition(!f.session.transcript.contains { $0.text.contains("已停止重试") })
         precondition(!f.session.transcript.contains { $0.text.contains(query) })
     }

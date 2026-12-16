@@ -1,10 +1,10 @@
 # OpenSkydive
 
-**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.5](CHANGELOG.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.6](CHANGELOG.md)
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**In OpenGlide 0.5.5 (build 17), MOSS direct control can work silently from start to finish.** Try “Find the download link for the latest release of this project.” The control bar shows **等下一步** while MOSS decides what to do next. You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
+**In OpenGlide 0.5.6 (build 18), MOSS direct control can work silently from start to finish.** Try “Find the download link for the latest release of this project.” The bar shows **等下一步** while MOSS decides, and **等后续回复** when a reply has ended and the next one has yet to start. You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
 
 One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
@@ -189,7 +189,9 @@ With desktop control and live video available, the bar shows **等待本轮响�
 
 **MOSS can work silently.** Actions can continue without audio, captions or an end-of-speech event. MOSS should use the `wait` action of `desktop` (`desktop.wait`) only when content is visibly loading. OpenGlide allows **at most two consecutive waits**. A screen change does not reset this count or trigger input.
 
-If a reply ends after MOSS has acknowledged a step and the task is still unfinished, OpenGlide waits for a new reply that matches the receipt ID or belongs to the same turn. It does not repeat the action or send another prompt. Pausing, canceling, taking over or giving a new instruction clears the pending step.
+**When a reply ends mid-task**, automatic direct control gives MOSS 850 ms to start a follow-up linked to the receipt or the same turn. If a step is explicitly outstanding (for example, MOSS supplied `remaining`) and the previous reply completed normally, the client can request one fresh decision per receipt. A late native reply can still take over and cancel that queued request. Silence alone never triggers recovery. The client never replays the previous input.
+
+If a tool request arrives while you are speaking, the app withholds the action. After a brief acknowledgment, the client can return the confirmed refusal to the original task so MOSS can decide again using the current screen. It discards the old coordinates. Pausing, canceling, taking over or giving a new instruction clears the pending step.
 
 Direct mode targets **6 fps**, a **200 ms** server sampling interval and a **1,280-pixel** long edge. The session uses the settings negotiated with the [MOSS-Live API](https://platform.moss.cn/docs/reference/moss-live). OpenGlide can send a changed frame as soon as it settles. A bounded wait covers static pages and continuous animation.
 
@@ -280,7 +282,7 @@ echo "$trace_dir/events.jsonl"
 
 Look for **诊断** on the home screen. Reproduce the problem and end the session. The local file records event timing, action types, frame counts and acknowledgments. Match each `submitted` to `received` by the local `call` number. A `frameSent` event confirms a local write. It cannot confirm remote decoding or a correct click.
 
-The trace excludes credentials, transcripts, screenshots, audio and raw tool arguments. It may reveal activity patterns. Keep it private and delete it when finished. If macOS restarts the app without **诊断**, quit and run the command again.
+The trace excludes credentials, transcripts, screenshots, audio and raw tool arguments. It may reveal activity patterns. Keep it private and delete it when finished. For a permission change that may restart the app, optionally append `--moss-trace-relaunch` after `--moss-trace`. This also enables tracing for the next launch within ten minutes, including a manual launch. The extra launch writes a new private file at `$TMPDIR/OpenGlide-trace-<UUID>.jsonl`. The option expires after one launch. Without this option, run the command again if the **诊断** label disappears.
 
 ### MOSS rejects the API key
 

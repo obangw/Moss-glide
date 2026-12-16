@@ -58,6 +58,8 @@ import AppKit
         try await testGoalContinuation()
         try await testSilentDesktopGoal()
         try await testNativeContinuation()
+        try await testHeldCall()
+        try await testCompletedStepRecovery()
         try await testPointerTakeover()
         try await testDuplexVoice()
         try await testNorthDuplex()

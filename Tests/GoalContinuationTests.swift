@@ -117,3 +117,146 @@ private extension DirectFixture {
     precondition(!f.session.transcript.contains { $0.author == .moss })
     print("PASS silent desktop goal through a single wait tool without narration or a turn-end gate")
 }
+
+/// The sync result may be consumed by the first run, with no subsequent
+/// response.created. A progress-only successor has the same missing decision.
+@MainActor func testCompletedStepRecovery() async throws {
+    typealias JSON = MossClient.JSON
+    let click: JSON = ["action":"click","x":140,"y":200,"remaining":"PRIVATE-REMAINING"]
+    let next: JSON = ["action":"click","x":650,"y":540,"remaining":"核实结果"]
+    let finish: JSON = ["action":"finish","result":"已核实。"]
+    func start() -> DirectFixture {
+        let f = DirectFixture()
+        f.client.successorGrace = 0.04
+        f.startGoal("打开 PRIVATE-PROJECT，再找发布说明")
+        return f
+    }
+    func recoveryEvent(_ f: DirectFixture) async throws -> String {
+        try await f.waitUntil { f.replies == 2 }
+        let request = f.socket.events.last!
+        let response = request["response"] as! JSON
+        precondition(Set(response.keys) == ["instructions","interrupt"])
+        precondition(response["interrupt"] as? Bool == false)
+        let instruction = response["instructions"] as! String
+        precondition(instruction.contains("desktop") && !instruction.contains("PRIVATE"))
+        precondition(f.actions == ["click"])
+        return request["event_id"] as! String
+    }
+    for path in ["silent","spoken","progress-only","native-event","native-turn","ended-early"] {
+        let f = start()
+        defer { f.session.stop() }
+        let step: String
+        if path == "ended-early" {
+            f.call("one",click,response:"desktop")
+            try await f.waitUntil { f.frames.count == 1 }
+            f.screenID += 1
+            f.actionFrame(f.frames[0],Data([f.screenID]))
+            f.socket.sentCallbacks.removeFirst()()
+            try await f.waitUntil { !f.session.busy }
+            f.endReply("speech","进入了项目。")
+            try await Task.sleep(for:.milliseconds(100))
+            precondition(f.replies == 0)
+            f.acknowledge()
+            step = f.socket.events.last!["event_id"] as! String
+        } else {
+            step = try await f.goalStep("one",click)
+            if path == "progress-only" {
+                f.startReply("report",fromRequest:true)
+                f.endReply("report","进入了项目。")
+            } else {
+                f.endReply("speech",path == "silent" ? "" : "进入了项目。")
+            }
+        }
+        precondition(f.replies == 1)
+        let queued = try await recoveryEvent(f)
+        precondition(step != queued)
+        f.socket.emit("response.ended",["run_id":"speech","status":"completed"])
+        f.acknowledge()
+        try await Task.sleep(for:.milliseconds(100))
+        precondition(f.replies == 2)
+        var owner: JSON = ["run_id":"next","turn_id":"1","kind":"speech"]
+        if path != "native-turn" { owner["client_event_id"] = path == "native-event" ? step : queued }
+        f.socket.emit("response.created",owner)
+        if path.hasPrefix("native-") {
+            let cancels = f.socket.events.filter { $0["action"] as? String == "response.cancel" }
+            precondition(cancels.count == 1 && cancels[0]["event_id"] as? String == queued)
+            f.socket.emit("response.cancelled",["client_event_id":queued])
+        }
+        try await f.goalStep("two",next,response:"r2")
+        // Permit another recovery only once there is fresh confirmed work.
+        f.endReply("next","")
+        try await f.waitUntil { f.replies == 4 }
+        f.startReply("verify",fromRequest:true)
+        try await f.goalStep("finish",finish,response:"r3")
+        f.endReply("verify","")
+        precondition(f.actions == ["click","click"] && f.outputs.count == 3 && f.replies == 5)
+        precondition(f.session.currentActivity.isEmpty, path)
+    }
+
+    for reason in ["native","pause","stop","pointer","cancel","new-input","clarify","blocked","late-clarify",
+                   "interrupted","aborted","failed","silent-single","progress-only-again","cancel-queued"] {
+        let f = start()
+        defer { f.session.stop() }
+        var args = click
+        if reason == "silent-single" { args.removeValue(forKey:"remaining") }
+        let step = try await f.goalStep("one",args)
+        switch reason {
+        case "clarify": f.endReply("speech","要选哪个版本？")
+        case "blocked": f.endReply("speech","需要登录。")
+        case "interrupted": f.socket.emit("response.interrupted",["run_id":"speech","turn_id":1])
+        case "failed","aborted": f.endReply("speech","",status:reason)
+        default: f.endReply("speech","")
+        }
+        var expected = 1
+        switch reason {
+        case "late-clarify":
+            f.socket.emit("output.transcript.done",["run_id":"speech","text":"需要登录。"])
+            f.socket.emit("response.created",["run_id":"stale","client_event_id":step])
+            f.call("late",next,run:"stale")
+            precondition(f.session.currentActivity.isEmpty)
+        case "native": f.socket.emit("response.created",["run_id":"new","client_event_id":step])
+        case "pause": f.session.togglePause()
+        case "stop": f.session.interrupt()
+        case "pointer": f.session.pointerMoved(at:ProcessInfo.processInfo.systemUptime,delta:.init(dx:2,dy:0),sourcePID:0,tag:0)
+        case "cancel": f.socket.emit("response.function_call.cancel_requested",["call_id":"one"])
+        case "new-input": f.input(2)
+        case "progress-only-again","cancel-queued":
+            let event = try await recoveryEvent(f)
+            expected = 2
+            if reason == "cancel-queued" {
+                f.session.togglePause()
+                precondition(f.socket.events.contains {
+                    $0["action"] as? String == "response.cancel" && $0["event_id"] as? String == event
+                })
+                f.socket.emit("response.created",["run_id":"late","client_event_id":event])
+                f.call("stale",next,run:"late")
+            } else {
+                f.startReply("check",fromRequest:true)
+                f.endReply("check","进度未变。")
+                precondition(f.session.currentActivity.isEmpty)
+            }
+        default: break
+        }
+        try await Task.sleep(for:.milliseconds(110))
+        precondition(f.replies == expected && f.actions == ["click"] && !f.session.busy, reason)
+    }
+    // A matching response may move to a different turn before its own
+    // progress-only reply. A native continuation follows that newer turn.
+    do {
+        let f = start()
+        defer { f.session.stop() }
+        let step = try await f.goalStep("one",click)
+        f.endReply("speech","进入了项目。")
+        f.socket.emit("response.created",["run_id":"report","turn_id":2,"client_event_id":step])
+        f.socket.emit("response.ended",["run_id":"report","turn_id":2,"status":"completed"])
+        f.socket.emit("response.created",["run_id":"stale","turn_id":1])
+        f.call("late",next,run:"stale")
+        precondition(!f.session.busy)
+        f.socket.emit("response.created",["run_id":"fresh","turn_id":2])
+        try await Task.sleep(for:.milliseconds(110))
+        precondition(f.replies == 1)
+        try await f.goalStep("two",next,response:"r2")
+        precondition(f.actions == ["click","click"])
+    }
+    print("PASS confirmed unfinished step recovery, native races, two consecutive handoffs and termination")
+}

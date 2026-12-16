@@ -2,6 +2,14 @@
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Setup guide](README.md)
 
+## OpenGlide 0.5.6 · 2026-12-16
+
+Build 18 fixes missed steps in automatic MOSS direct control.
+
+- A normal reply can end after one action or a progress update. When work is explicitly outstanding, OpenGlide gives the native reply priority and can request one new decision per confirmed result. The bar distinguishes an active decision from waiting for a new reply.
+- If a user acknowledgment overlaps the next tool call, MOSS can receive the confirmed refusal and reassess the screen. No coordinates are saved for playback. A stop, new instruction or manual takeover cancels pending work.
+- The optional `--moss-trace-relaunch` flag with `--moss-trace` enables diagnostics for one more launch within ten minutes. This covers a restart after granting screen access.
+
 ## OpenGlide 0.5.5 · 2026-12-16
 
 Build 17 changes MOSS direct control only. NorthCUA and the other modes are unchanged.
