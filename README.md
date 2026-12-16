@@ -1,8 +1,8 @@
-# OpenSkydive
+# Moss-glide
 
 **English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.6](CHANGELOG.md)
 
-OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
+Moss-glide (formerly OpenSkydive) is my personal experiment in voice and text control for macOS. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
 **In OpenGlide 0.5.6 (build 18), MOSS direct control can work silently from start to finish.** Try “Find the download link for the latest release of this project.” The bar shows **等下一步** while MOSS decides, and **等后续回复** when a reply has ended and the next one has yet to start. You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
 
@@ -15,7 +15,7 @@ One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-
 
 The Swift client validates and executes actions on your Mac in both modes. Single-model sessions make no requests to NorthGate. To switch modes, end the session and open **⚙ → 桌面控制方式 (Desktop control mode)**.
 
-![OpenSkydive desktop assistant](Resources/Summit.png)
+![Moss-glide desktop assistant](Resources/Summit.png)
 
 [Quick start](#quick-start) · [Permissions](#permissions) · [Controls](#controls) · [App access](#app-access) · [Chat replies](#chat-replies) · [Compare the two modes](#compare-the-two-modes) · [Privacy](#privacy) · [Troubleshooting](#troubleshooting)
 
@@ -31,8 +31,8 @@ The Swift client validates and executes actions on your Mac in both modes. Singl
 You need macOS 14 or later and either Xcode or the Xcode Command Line Tools. The project uses Swift 5 language mode and macOS system frameworks.
 
 ```sh
-git clone https://github.com/obangw/OpenSkydive.git
-cd OpenSkydive
+git clone https://github.com/obangw/Moss-glide.git
+cd Moss-glide
 make test
 make build
 open .build/OpenGlide.app
@@ -203,7 +203,7 @@ MOSS response events determine when a reply ends. Silence, speech and captions d
 
 For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. Permission failures, failed app lookups, unsupported shortcuts, and actions already sent to macOS are never retried by this mechanism.
 
-To check [issue #3](https://github.com/obangw/OpenSkydive/issues/3) manually, wait for **共享 · 直控** and send the request below once. Watch for arXiv to open in your browser and scroll without a follow-up instruction. Compare the reported titles with the page before and after scrolling.
+To check multi-step lookups manually, wait for **共享 · 直控** and send the request below once. Watch for arXiv to open in your browser and scroll without a follow-up instruction. Compare the reported titles with the page before and after scrolling.
 
 > 查一下 arXiv 最新论文，读出前两篇标题，往下滚一屏，再读出新出现的标题。
 >
@@ -229,7 +229,7 @@ This manual check uses live services and your real display. Hide private content
    > 打开 https://www.apple.com/ ，读出首屏的一个标题，向下滚动一屏，再读出新出现的一个标题。不要点击链接。
 
 2. Compare the reported headings with the page. Note the time to the first action, any repeated actions, and whether the second heading actually appeared after scrolling.
-3. End the session, restore the same starting screen, then select **NorthCUA 级联** and supply your NorthGate key. Start a session, wait for **共享 · 级联**, and repeat the same request. You can share a redacted comparison in [issue #1](https://github.com/obangw/OpenSkydive/issues/1).
+3. End the session, restore the same starting screen, then select **NorthCUA 级联** and supply your NorthGate key. Start a session, wait for **共享 · 级联**, and repeat the same request. You can share a redacted comparison in [GitHub Issues](https://github.com/obangw/Moss-glide/issues).
 
 ## Privacy
 
@@ -320,7 +320,7 @@ Use headphones in **兼容音频模式 (Compatibility mode)** to reduce echo. If
 
 ## Contributing
 
-Start with a [GitHub issue](https://github.com/obangw/OpenSkydive/issues) describing the problem and how to verify the fix. Branch from the latest `main` and open a pull request against `main` with `Closes #<issue number>` and your test results. Distinguish mock tests from live service checks and redact private data.
+Start with a [GitHub issue](https://github.com/obangw/Moss-glide/issues) describing the problem and how to verify the fix. Branch from the latest `main` and open a pull request against `main` with `Closes #<issue number>` and your test results. Distinguish mock tests from live service checks and redact private data.
 
 ## Source guide
 
@@ -335,6 +335,6 @@ Start with a [GitHub issue](https://github.com/obangw/OpenSkydive/issues) descri
 
 ## License and credits
 
-OpenSkydive is an independent project inspired by [Skydive](https://openai.com/index/meet-skydive/). The client, tests, and build scripts are available under the [MIT License](LICENSE). The header illustration was generated with ImageGen. Model weights, API credentials, and service credits are separate.
+Moss-glide is an independent project inspired by [Skydive](https://openai.com/index/meet-skydive/). The client, tests, and build scripts are available under the [MIT License](LICENSE). The header illustration was generated with ImageGen. Model weights, API credentials, and service credits are separate.
 
-When [reporting an issue](https://github.com/obangw/OpenSkydive/issues), include your macOS version, steps to reproduce the problem, and the error message with sensitive details removed.
+When [reporting an issue](https://github.com/obangw/Moss-glide/issues), include your macOS version, steps to reproduce the problem, and the error message with sensitive details removed.

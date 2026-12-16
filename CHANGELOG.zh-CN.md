@@ -1,4 +1,4 @@
-# OpenSkydive 更新日志
+# Moss-glide 更新日志
 
 [English](CHANGELOG.md) · **简体中文** · [使用指南](README.zh-CN.md)
 
@@ -63,4 +63,4 @@
 - 助手可以按控件名称定位。客户端通过 macOS 辅助功能在本机精确匹配可见控件，执行前再次检查位置，遇到多个匹配就跳过。辅助功能树留在本机。
 - 画面变化并稳定后可以提前送帧。服务端支持时，MOSS 可通过只读的 `wait_for_screen` 工具等待页面加载，期间仍可对话。
 
-实现细节和测试范围见 [PR #8](https://github.com/obangw/OpenSkydive/pull/8)。
+实现细节和测试范围见 [0.5.0 合并记录](https://github.com/obangw/Moss-glide/commit/2de93922ace80a3ff21c7ed04f5dfb50992c023f)。

@@ -1,4 +1,4 @@
-# OpenSkydive changelog
+# Moss-glide changelog
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Setup guide](README.md)
 
@@ -63,4 +63,4 @@ OpenGlide recognizes a limited set of Chinese and English phrases. Other complet
 - OpenGlide can locate a visible control by its exact label using macOS Accessibility. It checks the position again and skips ambiguous matches. The Accessibility tree stays on the Mac.
 - A changed frame can be sent as soon as the view settles. On supported servers, MOSS can wait for a page through the read-only `wait_for_screen` tool while the conversation continues.
 
-See [PR #8](https://github.com/obangw/OpenSkydive/pull/8) for implementation details and test coverage.
+See [the 0.5.0 merge](https://github.com/obangw/Moss-glide/commit/2de93922ace80a3ff21c7ed04f5dfb50992c023f) for implementation details and test coverage.

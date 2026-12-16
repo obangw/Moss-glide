@@ -1,8 +1,8 @@
-# OpenSkydive
+# Moss-glide
 
 [English](README.md) · **简体中文** · [0.5.6 更新日志](CHANGELOG.zh-CN.md)
 
-OpenSkydive 是一款可以说话或打字操作的 macOS 桌面助手。你可以让它打开网页、滚动浏览、汇总看到的内容。主屏字幕只显示助手的回复。
+Moss-glide（原名 OpenSkydive）是我个人开发的 macOS 桌面助手，支持语音和文字操作。你可以让它打开网页、滚动浏览、汇总看到的内容。主屏字幕只显示助手的回复。
 
 **OpenGlide 0.5.6（构建号 18）的 MOSS 直控可以全程静默操作。** 试着说「帮我找到这个项目最新版本的下载入口」。MOSS 正在判断时，底栏显示「等下一步」。上一轮已经结束、下一轮还未开始时，显示「等后续回复」。你也可以在桌面应用和网页聊天中[起草和发送回复](#回复聊天消息)。两种模式都支持右键单击和跨应用使用常用快捷键。默认允许操作所有应用，也可以[自行设置白名单](#应用访问范围)。
 
@@ -130,7 +130,7 @@ MOSS-Live 直控和 NorthCUA 级联都可以通过 Mac 上的聊天应用或浏�
 
 如果动作缺少坐标等必要参数，客户端可以要求 MOSS 更正同一动作，每条指令最多一次。更正后的动作先通过校验，才会在本机执行。权限不足、应用查找失败、快捷键不受支持，以及已经发给 macOS 的动作，都不会通过这一机制重试。
 
-手动复测 [Issue #3](https://github.com/obangw/OpenSkydive/issues/3) 时，等底栏显示「共享 · 直控」后，只发送一次下面的指令。观察 MOSS 是否在本机浏览器打开 arXiv，无需追加指令就继续滚动。对照页面核实答复中滚动前后的标题。
+手动复测多步检索时，等底栏显示「共享 · 直控」后，只发送一次下面的指令。观察 MOSS 是否在本机浏览器打开 arXiv，无需追加指令就继续滚动。对照页面核实答复中滚动前后的标题。
 
 > 查一下 arXiv 最新论文，读出前两篇标题，往下滚一屏，再读出新出现的标题。
 
@@ -154,7 +154,7 @@ MOSS-Live 直控和 NorthCUA 级联都可以通过 Mac 上的聊天应用或浏�
    > 打开 https://www.apple.com/ ，读出首屏的一个标题，向下滚动一屏，再读出新出现的一个标题。不要点击链接。
 
 2. 对照网页核实两个标题，记录首次动作的等待时间、是否重复操作，以及第二个标题是否确实在滚动后出现。
-3. 结束会话，恢复相同的起始画面，选择「NorthCUA 级联」并填入 NorthGate 密钥。重新开始会话，等底栏显示「共享 · 级联」后输入同一条指令。欢迎将脱敏后的对比结果补充到 [Issue #1](https://github.com/obangw/OpenSkydive/issues/1)。
+3. 结束会话，恢复相同的起始画面，选择「NorthCUA 级联」并填入 NorthGate 密钥。重新开始会话，等底栏显示「共享 · 级联」后输入同一条指令。欢迎将脱敏后的对比结果发到 [GitHub Issues](https://github.com/obangw/Moss-glide/issues)。
 
 ## 主屏显示与接管
 
@@ -196,8 +196,8 @@ OpenGlide 通过 `CGPreflightScreenCaptureAccess` 检查录屏权限，必要时
 运行应用需要 macOS 14 或更高版本。从源码构建需要 Xcode 或 Command Line Tools。项目以 Swift 5 语言模式编译，只使用系统框架。已下载源码的用户可在仓库根目录从 `make test` 开始。
 
 ```sh
-git clone https://github.com/obangw/OpenSkydive.git
-cd OpenSkydive
+git clone https://github.com/obangw/Moss-glide.git
+cd Moss-glide
 make test
 make build
 open .build/OpenGlide.app
@@ -264,7 +264,7 @@ echo "$trace_dir/events.jsonl"
 
 ## 参与开发
 
-先在 [GitHub Issues](https://github.com/obangw/OpenSkydive/issues) 描述需求和验收方法，再从最新的 `main` 创建分支。完成后向 `main` 提交 Pull Request，在描述里写上 `Closes #问题编号` 并附上测试结果。请区分模拟测试和真实接口联调，提交前移除敏感信息。
+先在 [GitHub Issues](https://github.com/obangw/Moss-glide/issues) 描述需求和验收方法，再从最新的 `main` 创建分支。完成后向 `main` 提交 Pull Request，在描述里写上 `Closes #问题编号` 并附上测试结果。请区分模拟测试和真实接口联调，提交前移除敏感信息。
 
 ## 源码与许可
 
