@@ -1,10 +1,10 @@
 # OpenSkydive
 
-**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.4](CHANGELOG.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.5](CHANGELOG.md)
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.5.4 improves multi-step tasks in MOSS direct mode.** Try “Find the download link for the latest release of this project.” You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes also support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
+**In OpenGlide 0.5.5 (build 17), MOSS direct control can work silently from start to finish.** Try “Find the download link for the latest release of this project.” The control bar shows **等下一步** while MOSS decides what to do next. You can also [draft and send chat replies](#chat-replies) in desktop apps and web chats. Both modes support right-clicks and common keyboard shortcuts across apps. All apps are enabled by default. You can [set your own allowlist](#app-access).
 
 One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
@@ -179,29 +179,27 @@ The client recognizes a small set of Chinese and English phrases. It treats othe
 
 ### MOSS 直控 · Direct control
 
-OpenGlide prompts MOSS to use the local `desktop` tool for desktop actions and web lookups. Even if you give no URL, MOSS should search in your Mac’s browser. We haven’t verified a public API setting that disables MOSS’s hosted search.
+Direct mode registers only `desktop`. OpenGlide prompts MOSS to use this tool for desktop actions and web lookups. Even if you give no URL, MOSS should search in your Mac’s browser. We haven’t verified a public API setting that disables MOSS’s hosted search.
 
-With desktop control and live video available, the bar shows **等待本轮响应 (Waiting for a reply)** when OpenGlide recognizes a new desktop request. If MOSS has recorded an explicit voice command but reports `no_response` in `input.completed`, OpenGlide can ask for a decision. For a direct click request, it can also ask once if MOSS answers or reports completion without issuing a click. Both cases share one follow-up for the missing click.
+With desktop control and live video available, the bar shows **等待本轮响应 (Waiting for a reply)** when OpenGlide recognizes a new desktop request. **Before the first tool call**, OpenGlide can prompt MOSS once if it skips an explicit voice command recorded in the conversation (`input.completed` reports `no_response`) or if its first reply misses an explicit click or lookup request. These cases share one follow-up per instruction.
 
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
-2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It waits one sampling interval plus 100 ms before returning the result. Direct mode requests a 250 ms interval through the [MOSS-Live API](https://platform.moss.cn/docs/reference/moss-live) and follows the interval reported by the server when available. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
-3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
+2. After the action, OpenGlide waits briefly for the screen to settle, forces an H.264 keyframe and checks that frame for visible changes. Once the WebSocket write finishes, it waits one sampling interval plus 100 ms before returning the result. A successful write confirms local transmission. The client cannot verify which frame MOSS decoded or used.
+3. When MOSS acknowledges the result of a normal action, OpenGlide requests the next decision using only the matching `call_ids`, without adding `instructions`. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
 
-**A task can run silently.** MOSS decides when to speak. Each matching tool receipt immediately requests the next decision. Actions can continue without audio, captions or an end-of-speech event. While a page loads, MOSS can use `desktop` with `wait` in the current turn or choose an asynchronous observation.
+**MOSS can work silently.** Actions can continue without audio, captions or an end-of-speech event. MOSS should use the `wait` action of `desktop` (`desktop.wait`) only when content is visibly loading. OpenGlide allows **at most two consecutive waits**. A screen change does not reset this count or trigger input.
 
-For example, opening the project page is only one step toward finding a download link. Even if MOSS omits `remaining`, OpenGlide can ask it to check the latest screen against the original goal when a spoken reply ends. A request to click a single control can end with that click. Screen changes alone never trigger input.
+If a reply ends after MOSS has acknowledged a step and the task is still unfinished, OpenGlide waits for a new reply that matches the receipt ID or belongs to the same turn. It does not repeat the action or send another prompt. Pausing, canceling, taking over or giving a new instruction clears the pending step.
 
-On supported servers, MOSS can use the read-only `wait_for_screen` tool for asynchronous observation. If registration fails, OpenGlide retries with `desktop` alone. After an action the client can send a changed frame once it settles. A bounded wait covers static pages and continuous animation.
+Direct mode targets **6 fps**, a **200 ms** server sampling interval and a **1,280-pixel** long edge. The session uses the settings negotiated with the [MOSS-Live API](https://platform.moss.cn/docs/reference/moss-live). OpenGlide can send a changed frame as soon as it settles. A bounded wait covers static pages and continuous animation.
 
 In full control mode MOSS can request a point or click by exact `target_label` instead of coordinates. OpenGlide uses macOS Accessibility locally to find a unique visible control in the front window, then checks its position again. Ambiguous matches stop the action. If a regular click lookup reaches its time or node limit, OpenGlide refreshes the screen and can request coordinates for the same action. This shares the single correction allowed for malformed arguments and excludes message submissions. The client does not upload the Accessibility tree.
 
 If the network falls behind, a new H.264 keyframe can replace older video frames still waiting to be sent. OpenGlide preserves audio, control messages and frames required to confirm an action.
 
-If speech is interrupted after a tool receipt, the client waits for a replacement reply tied to that request or the same turn. Pausing, stopping, or giving a new instruction cancels the pending step. MOSS response events determine when a reply ends. Silence, speech and captions do not set a per-reply deadline. A submitted tool result still requires a matching receipt within 15 seconds, and the overall task limit still applies.
+MOSS response events determine when a reply ends. Silence, speech and captions do not set a per-reply deadline. A submitted tool result requires a matching receipt within 15 seconds. If the original reply ends while the task is still open, OpenGlide waits up to 15 seconds for a matching successor. This limit ends as soon as MOSS starts that reply. Each task is limited to **24 tool decisions and 110 seconds**, including corrections. Direct-control tasks make no requests to NorthGate.
 
-For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. This counts toward the recovery limit below. Permission failures, failed app lookups, unsupported shortcuts, and actions already sent to macOS are never retried by this mechanism.
-
-If MOSS skips the browser for a clear lookup request or stops midway through a task, OpenGlide can ask it to resume **up to twice per user instruction**. It skips recovery after an explicit cancellation or refusal. The entire task, including recovery, stays within **24 tool decisions and 110 seconds**. Direct-control tasks make no requests to NorthGate.
+For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. Permission failures, failed app lookups, unsupported shortcuts, and actions already sent to macOS are never retried by this mechanism.
 
 To check [issue #3](https://github.com/obangw/OpenSkydive/issues/3) manually, wait for **共享 · 直控** and send the request below once. Watch for arXiv to open in your browser and scroll without a follow-up instruction. Compare the reported titles with the page before and after scrolling.
 
@@ -211,7 +209,7 @@ To check [issue #3](https://github.com/obangw/OpenSkydive/issues/3) manually, wa
 
 To test two separate instructions, keep the same session open throughout.
 
-1. Say or type `打开 arXiv 的计算与语言最新论文列表。` (Open the latest Computation and Language papers on arXiv.) Wait for MOSS to finish answering.
+1. Say or type `打开 arXiv 的计算与语言最新论文列表。` (Open the latest Computation and Language papers on arXiv.) Wait for the list to open and the first task to finish.
 2. Send `向下滚一屏，读出一个新标题。` (Scroll down one screen and read one new title.) Check that the same page scrolls and the title was previously out of view.
 
 ### NorthCUA 级联 · Cascade
@@ -260,7 +258,7 @@ Run commands from the repository root. `make test` uses synthetic data and mock 
 | `make check-audio` | Runs the default tests plus VoiceProcessingIO format and initialization checks. Requires audio hardware. Recording and playback stay off. |
 | `./Scripts/test.sh .build --test-own-window` | On macOS 14.4 or later, shows and captures only a red-and-blue test window. Checks JPEG output, action keyframes and their matching screen fingerprints, idle refresh, and stopping capture. Runs offline. |
 | `.build/OpenGlide.app/Contents/MacOS/OpenGlide --test-north` | Sends the generated dot image to NorthCUA using the environment or Keychain credential. |
-| `./Scripts/test.sh .build --moss-direct-integration` | Uses `MOSS_API_KEY` for one live session with a natural-language arXiv query and synthetic H.264 pages. MOSS must request a URL through `desktop`, then scroll and include titles from both views in its final reply. The test allows up to three waits and an optional `finish`. |
+| `./Scripts/test.sh .build --moss-direct-integration` | Uses `MOSS_API_KEY` for one live session with a natural-language arXiv query and synthetic H.264 pages. MOSS must request a URL through `desktop`, then scroll and include titles from both views in its final reply. The `finish` action is optional. |
 | `./Scripts/test.sh .build --north-integration` | Uses two synthetic pages to test opening a URL and reading a title. Makes up to two NorthCUA requests. |
 | `./Scripts/test.sh .build --north-multistep` | Tests opening a page, scrolling, and combining titles across three synthetic frames. Makes up to five NorthCUA requests. |
 

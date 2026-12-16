@@ -5,6 +5,9 @@ struct MossVideoConfig {
     let fps, bitrateKbps, maxLongSide, keyframeIntervalMs: Int
 
     static let request = MossVideoConfig(fps: 6, bitrateKbps: 1200, maxLongSide: 960, keyframeIntervalMs: 2000)
+    // Request additional detail for small UI controls. The server can cap
+    // these values, so never assume this preset when decoding its reply.
+    static let directRequest = MossVideoConfig(fps: 6, bitrateKbps: 1800, maxLongSide: 1280, keyframeIntervalMs: 2000)
 
     var settings: [String: Any] {
         ["codecs": ["h264"], "fps": fps, "bitrate_kbps": bitrateKbps,

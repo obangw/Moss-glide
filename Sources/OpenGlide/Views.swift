@@ -139,7 +139,7 @@ struct HomeView: View {
                         Text("OpenGlide").font(.system(size: 29, weight: .bold, design: .rounded)).tracking(-0.7)
                         HStack(spacing: 7) {
                             Text("实时桌面助手").font(.system(size: 13, weight: .medium)).tracking(1.6)
-                            Text(MossTrace.shared == nil ? "v0.5.4" : "v0.5.4 诊断").font(.system(size: 10, weight: .medium, design: .monospaced))
+                            Text(MossTrace.shared == nil ? "v0.5.5" : "v0.5.5 诊断").font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(Color.ink.opacity(0.76))
                         }
                     }.padding(.top, 8).padding(.leading, 7).allowsHitTesting(false)
@@ -279,7 +279,7 @@ struct HelpView: View {
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(.trailing,4)
             }
             HStack {
-                Text("OpenGlide  0.5.4  ·  MIT").foregroundStyle(Color.secondaryInk)
+                Text("OpenGlide  0.5.5  ·  MIT").foregroundStyle(Color.secondaryInk)
                 Spacer()
                 Link("MOSS 接口文档 ↗",destination:URL(string:"https://platform.moss.cn/docs/reference/moss-live")!)
             }.font(.system(size:12))

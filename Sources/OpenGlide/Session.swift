@@ -334,7 +334,7 @@ final class Session: ObservableObject {
         client.onInterludeEnded = { [weak self] id, needsDecision in
             guard let self, self.generation == epoch, self.pendingVoiceTurn == id else { return }
             self.pendingVoiceTurn = nil
-            guard needsDecision, let turn = self.direct, turn.pendingCall == nil, !turn.finished,
+            guard needsDecision, let turn = self.direct, turn.steps == 0, turn.pendingCall == nil, !turn.finished,
                   turn.remaining > 0, self.mode == .live, self.control, self.hasUserInput,
                   !self.paused, self.sharing, self.desktopAvailable, self.screenPhase == .sent else { return }
             self.awaitDecision(turn)
@@ -358,14 +358,22 @@ final class Session: ObservableObject {
                 if turn.expectsAction { self.log("本轮语音没有关联到可执行的回复，请重新发出指令。", .system) }
             }
         }
+        client.expectsContinuation = { [weak self] answer in
+            guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return false }
+            return turn.expectsContinuation(after:answer)
+        }
+        client.onHandoffChanged = { [weak self] waiting in
+            guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return }
+            self.awaitDecision(turn, waitingForRun:waiting)
+        }
         client.onDesktopReplyEnded = { [weak self] completed, answer in
             guard let self, self.generation == epoch, let turn = self.direct, turn.pendingCall == nil else { return }
             self.watchdog?.cancel()
             do {
                 if completed, self.mode == .live, self.hasUserInput, !self.paused, self.control,
                    self.sharing, self.screenPhase == .sent, self.desktopAvailable,
-                   let prompt = try turn.recovery(after:answer) {
-                    self.log("已请求 MOSS 对照最新画面核实任务，继续未完成的步骤。", .system)
+                   let prompt = try turn.initialPrompt(after:answer) {
+                    self.log("尚未收到第一步操作，已请求 MOSS 核对指令。", .system)
                     self.awaitDecision(turn)
                     self.socket?.requestDesktopDecision(prompt)
                     return
@@ -783,19 +791,25 @@ final class Session: ObservableObject {
         log(paused ? "桌面控制已暂停" : "桌面控制已恢复", .system)
     }
 
-    private func awaitDecision(_ turn: MossDirect) {
+    private func awaitDecision(_ turn: MossDirect, waitingForRun: Bool = false) {
         MossTrace.shared?.local(.waitingReply, value: turn.steps)
         activity(turn.steps == 0 ? "等待本轮响应" : "第\(turn.steps)步 · 等下一步")
         watchdog?.cancel()
         // Only server events decide when a response ends. Speech, silence
         // and captions do not start or extend a separate decision timer.
-        let limit = turn.remaining
+        // After an explicit end event there is no live decision to time out.
+        // Bound only the gap before a matching successor, never its reasoning.
+        let limit = waitingForRun ? min(receiptTimeout, turn.remaining) : turn.remaining
         watchdog = Task { [weak self, weak turn] in
             try? await Task.sleep(for: .seconds(limit))
             guard !Task.isCancelled, let self, let turn, self.direct === turn,
                   turn.pendingCall == nil else { return }
             MossTrace.shared?.local(.noResponse, value: turn.steps)
             self.cancelDirect()
+            if waitingForRun {
+                self.log("上一轮回复已结束，未收到匹配的后续回复。已停止本机操作。", .system)
+                return
+            }
             self.log(turn.steps == 0 ? "未收到 MOSS 本轮动作或答复，请重新发出指令。" :
                 "未收到 MOSS 下一步动作或最终答复，已停止本机任务。", .system)
         }

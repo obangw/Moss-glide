@@ -14,7 +14,6 @@ final class MossTrace {
         case replyIgnored, replyEnded, recovery, review, toolsReady, directControl, automatic
         case screenFPS, screenSize, frameAge, staleEvent, skipped, screenFailed, missingInput, busy
         case argumentRepair, handoffPending, handoffMatched, handoffRejected
-        case resumedDesktop, goalCheck
         case displayUnchanged, displayChanged, inputDelay, sampleInterval, frameRetry, missingClick, labelLimit
     }
 
@@ -45,7 +44,7 @@ final class MossTrace {
         "session.tool_task.cancel", "session.tool_task.updated", "conversation.item.create",
         "conversation.item.created", "error"
     ]
-    private static let tools = ["desktop", "wait_for_screen", "north_cua", "web_search", "WebSearch"]
+    private static let tools = ["desktop", "north_cua", "web_search", "WebSearch"]
     private static let operations = ["point", "move", "click", "double_click", "right_click", "send_message", "drag",
                                      "scroll", "type", "hotkey", "open_app", "open_url", "wait", "finish"]
     private let sink: (String) -> Void

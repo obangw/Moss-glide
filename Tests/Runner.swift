@@ -57,6 +57,7 @@ import AppKit
         try await testInterleavedResponses()
         try await testGoalContinuation()
         try await testSilentDesktopGoal()
+        try await testNativeContinuation()
         try await testPointerTakeover()
         try await testDuplexVoice()
         try await testNorthDuplex()

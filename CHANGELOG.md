@@ -2,6 +2,15 @@
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Setup guide](README.md)
 
+## OpenGlide 0.5.5 · 2026-12-16
+
+Build 17 changes MOSS direct control only. NorthCUA and the other modes are unchanged.
+
+- Direct control registers only `desktop`. The separate `wait_for_screen` tool is gone. MOSS should use `desktop.wait` only when the screen shows that content is loading. The client allows at most two consecutive waits, even if the screen changes.
+- MOSS can work silently from start to finish. After a normal action, OpenGlide uses only `call_ids` to continue from the receipt. It adds no `instructions`. Before the first tool call, the client can prompt once if MOSS skips a recorded voice command or misses an explicit click or lookup request in its first reply.
+- If the previous reply ends with an acknowledged step and more work to do, OpenGlide waits for a reply linked to that receipt or the same turn. It never replays the action. Canceling or taking over clears the pending step.
+- Direct mode targets 6 fps, a 200 ms server sampling interval and a 1,280-pixel long edge. The session uses the settings negotiated with the server.
+
 ## OpenGlide 0.5.4 · 2026-12-16
 
 - MOSS chooses when to speak. Actions can continue silently after each receipt. The control bar shows **等下一步** while MOSS decides what to do next.

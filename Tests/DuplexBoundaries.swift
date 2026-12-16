@@ -10,23 +10,19 @@ import Foundation
         f.socket.emit("input.transcript.done",["turn":n,"text":"嗯"])
         f.socket.emit("input.completed",["turn":n,"outcome":"no_response"])
     }
-    func observe(_ f: DirectFixture, _ id: String, _ arguments: String = "{}") {
-        let call: JSON = ["name":"wait_for_screen","call_id":id,"task_id":"watch-" + id,
-                          "revision":1,"execution_mode":"async_query","arguments":arguments]
-        f.socket.emit("response.function_call_arguments.done",call)
-        f.socket.emit("response.function_call_arguments.done",call)
-    }
     do {
-        let f = DirectFixture(asyncWait:true)
+        let f = DirectFixture()
         defer { f.session.stop() }
-        let wait = f.session.desktopConfiguration.tools[1]
-        precondition(wait["execution_mode"] as? String == "async_query" && wait["read_only"] as? Bool == true)
+        precondition(f.session.desktopConfiguration.tools.count == 1)
         f.firstFrame()
         f.input(1)
         f.startReply("r")
-        observe(f,"invalid",#"{"action":"click","x":1,"y":2}"#)
+        // A late call from the obsolete tool must not claim a decision.
+        let obsolete: JSON = ["name":"wait_for_screen","call_id":"invalid","arguments":#"{"action":"click","x":1,"y":2}"#]
+        f.socket.emit("response.function_call_arguments.done",obsolete)
         precondition(f.outputs.count == 1 && f.actions.isEmpty && !f.session.busy)
-        observe(f,"ok")
+        f.call("ok",["action":"wait"])
+        f.call("ok",["action":"wait"])
         try await f.waitUntil { f.frames.count == 1 }
         f.actionFrame(f.frames[0],Data([5]))
         f.socket.sentCallbacks.removeFirst()()
@@ -40,9 +36,9 @@ import Foundation
         finish(f,3)
         precondition(f.replies == 1 && (f.socket.events.last?["response"] as? JSON)?["call_ids"] as? [String] == ["ok"])
         f.startReply("next",fromRequest:true)
-        observe(f,"cancel")
+        f.call("cancel",["action":"wait"])
         try await f.waitUntil { f.frames.count == 2 }
-        f.socket.emit("response.function_call.cancel_requested",["call_id":"cancel","task_id":"watch-cancel","revision":1])
+        f.socket.emit("response.function_call.cancel_requested",["call_id":"cancel"])
         f.actionFrame(f.frames[1],Data([6]))
         precondition(!f.session.busy && f.replies == 1 && f.actions.isEmpty)
     }
@@ -52,7 +48,7 @@ import Foundation
         defer { client.close() }
         var enabled = false
         client.onToolsReady = { enabled = $0 }
-        client.connect(apiKey:"moss-synthetic",instructions:"",tools:[MossDirect.tool(pointOnly:false),MossDirect.waitTool])
+        client.connect(apiKey:"moss-synthetic",instructions:"",tools:[MossDirect.tool(pointOnly:false)])
         socket.emit("session_attached")
         socket.emit("session.updated",["error":"unsupported tools"])
         let retry = socket.events.last!["session"] as! JSON
@@ -104,5 +100,5 @@ import Foundation
         previous = MossDirect(request:"只看大模型相关的",refining:previous)
     }
     precondition(previous.steps == 24 && previous.remaining == 86 && (try? previous.begin("too-many")) == nil)
-    print("PASS asynchronous screen observation, overlapping speech, takeover ownership and revision budgets")
+    print("PASS single-tool screen observation, overlapping speech, takeover ownership and revision budgets")
 }

@@ -15,7 +15,7 @@ final class DirectFixture {
     var screenID: UInt8 = 1
     var desktop: JSON { session.desktopConfiguration.tools.first ?? [:] }
 
-    init(automatic: Bool = true, control: Bool = true, registered: Bool = true, asyncWait: Bool = false) {
+    init(automatic: Bool = true, control: Bool = true, registered: Bool = true) {
         let transport = socket
         client = MossClient { _ in transport }
         let s = session
@@ -38,7 +38,7 @@ final class DirectFixture {
         let config = s.desktopConfiguration
         client.connect(apiKey:s.key,instructions:config.instructions,tools:config.tools)
         socket.emit("session_attached")
-        let available = asyncWait ? ["desktop","wait_for_screen"] : ["desktop"]
+        let available = ["desktop"]
         socket.emit("session.updated",["tools":registered ? available : []])
         socket.emit("media.configured",["video":["stream":["codec":"h264"]]])
         s.startVideoTransfer()
@@ -111,7 +111,7 @@ final class DirectFixture {
     var loads = 0
     s.loadNorthKey = { loads += 1; return "mock-north" }
     precondition(!s.needsNorthKey && s.route == .moss && s.northKey.isEmpty && !s.privacy.contains("North"))
-    precondition(s.desktopConfiguration.tools.compactMap { $0["name"] as? String } == ["desktop","wait_for_screen"])
+    precondition(s.desktopConfiguration.tools.compactMap { $0["name"] as? String } == ["desktop"])
     s.route = .north
     precondition(s.needsNorthKey && s.northKey == "mock-north" && s.privacy.contains("North"))
     precondition(s.desktopConfiguration.tools[0]["name"] as? String == "north_cua" && loads == 1)
@@ -124,8 +124,11 @@ final class DirectFixture {
         let f = DirectFixture()
         defer { f.session.stop() }
         let media = f.socket.events.first { $0["action"] as? String == "media.configure" }
-        precondition((media?["video"] as? JSON)?["interval_ms"] as? Int == 250)
-        precondition(f.client.videoSampleMilliseconds == 250)
+        let video = media?["video"] as! JSON
+        let stream = video["stream"] as! JSON
+        precondition(video["interval_ms"] as? Int == 200 && f.client.videoSampleMilliseconds == 200)
+        precondition(video["max_long_side"] as? Int == 1280 && stream["max_long_side"] as? Int == 1280)
+        precondition(stream["fps"] as? Int == 6)
         let update = f.socket.events.first { $0["action"] as? String == "session.update" }!["session"] as! JSON
         let body = String(decoding:try JSONSerialization.data(withJSONObject:update),as:UTF8.self)
         precondition(!body.lowercased().contains("north") && !body.contains("moss-synthetic"))
@@ -416,14 +419,12 @@ final class DirectFixture {
         f.acknowledge()
         f.startReply("progress",fromRequest:true)
         f.endReply("progress","我打开了网页，稍等。")
-        let second = f.socket.events.last!["response"] as! JSON
-        precondition((second["instructions"] as? String)?.contains("scroll") == true)
-        f.startReply("last",fromRequest:true)
-        f.endReply("last","稍等。")
+        // The initial missed query merits one check. After a tool has
+        // run its acknowledged call_ids request is the only continuation.
         f.call("too-late",scroll)
-        precondition(f.replies == 3 && !f.session.busy && f.actions == ["open_url"])
+        precondition(f.replies == 2 && !f.session.busy && f.actions == ["open_url"])
         precondition(f.session.currentActivity.isEmpty)
-        precondition(f.session.transcript.contains { $0.text.contains("已停止重试") })
+        precondition(!f.session.transcript.contains { $0.text.contains("已停止重试") })
         precondition(!f.session.transcript.contains { $0.text.contains(query) })
     }
 
