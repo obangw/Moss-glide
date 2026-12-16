@@ -27,6 +27,7 @@ final class GlideApp: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem!
     private var key: EventHotKeyRef?
     private var handler: EventHandlerRef?
+    private var pointerMonitors = [Any]()
 
     func applicationDidFinishLaunching(_ n: Notification) {
         MossTrace.shared?.local(.launched)
@@ -56,6 +57,7 @@ final class GlideApp: NSObject, NSApplicationDelegate {
         s.onOverlay = { [weak self] answer, paused in
             self?.overlay.update(answer:answer,paused:paused)
         }
+        s.onPointerWatch = { [weak self] in self?.watchPointer($0) }
         s.onMark = { [weak self] p, to, label in self?.overlay.mark(p, to:to, label:label) }
         s.avoidTarget = { [weak self] p, end in self?.avoid(p,end) }
         s.releaseFocus = { [weak self] in
@@ -77,6 +79,25 @@ final class GlideApp: NSObject, NSApplicationDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(displaysChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil)
         registerStop()
+    }
+
+    // AppKit delivers other apps' movement to the global monitor and our
+    // own panel's movement to the local monitor. Never consume either event.
+    private func watchPointer(_ active: Bool) {
+        for monitor in pointerMonitors { NSEvent.removeMonitor(monitor) }
+        pointerMonitors.removeAll()
+        guard active else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged]
+        let observe: (NSEvent) -> Void = { [weak self] event in
+            guard let source = event.cgEvent else { return }
+            self?.s.pointerMoved(at: event.timestamp, delta: CGVector(dx: event.deltaX, dy: event.deltaY),
+                                 sourcePID: source.getIntegerValueField(.eventSourceUnixProcessID),
+                                 tag: source.getIntegerValueField(.eventSourceUserData))
+        }
+        pointerMonitors = [
+            NSEvent.addGlobalMonitorForEvents(matching: mask, handler: observe),
+            NSEvent.addLocalMonitorForEvents(matching: mask) { event in observe(event); return event }
+        ].compactMap { $0 }
     }
 
     private func registerStop() {

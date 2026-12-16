@@ -5,7 +5,8 @@ private typealias JSON = [String: Any]
 /// Exercises the production Session / MossClient event path with synthetic
 /// fingerprints, a fake input driver and explicitly completed video writes.
 @MainActor
-private final class DirectFixture {
+final class DirectFixture {
+    typealias JSON = [String: Any]
     let session = Session()
     let socket = MockMossSocket()
     let client: MossClient
@@ -14,7 +15,7 @@ private final class DirectFixture {
     var screenID: UInt8 = 1
     var desktop: JSON { session.desktopConfiguration.tools.first ?? [:] }
 
-    init(automatic: Bool = true, control: Bool = true, registered: Bool = true) {
+    init(automatic: Bool = true, control: Bool = true, registered: Bool = true, asyncWait: Bool = false) {
         let transport = socket
         client = MossClient { _ in transport }
         let s = session
@@ -37,7 +38,8 @@ private final class DirectFixture {
         let config = s.desktopConfiguration
         client.connect(apiKey:s.key,instructions:config.instructions,tools:config.tools)
         socket.emit("session_attached")
-        socket.emit("session.updated",["tools":registered ? ["desktop"] : []])
+        let available = asyncWait ? ["desktop","wait_for_screen"] : ["desktop"]
+        socket.emit("session.updated",["tools":registered ? available : []])
         socket.emit("media.configured",["video":["stream":["codec":"h264"]]])
         s.startVideoTransfer()
     }
@@ -109,7 +111,7 @@ private final class DirectFixture {
     var loads = 0
     s.loadNorthKey = { loads += 1; return "mock-north" }
     precondition(!s.needsNorthKey && s.route == .moss && s.northKey.isEmpty && !s.privacy.contains("North"))
-    precondition(s.desktopConfiguration.tools.count == 1 && s.desktopConfiguration.tools[0]["name"] as? String == "desktop")
+    precondition(s.desktopConfiguration.tools.compactMap { $0["name"] as? String } == ["desktop","wait_for_screen"])
     s.route = .north
     precondition(s.needsNorthKey && s.northKey == "mock-north" && s.privacy.contains("North"))
     precondition(s.desktopConfiguration.tools[0]["name"] as? String == "north_cua" && loads == 1)
@@ -315,6 +317,7 @@ private final class DirectFixture {
 
     try await testNextCommand(open:open,scroll:scroll)
     try await testDirectContinuity(open:open,scroll:scroll)
+    try await testDesktopHandoff()
 
     // A stale, unchanged image must block repeat clicks without stopping a different operation.
     let turn = MossDirect()
@@ -322,7 +325,7 @@ private final class DirectFixture {
     for args in [click,click,scroll,["action":"wait"]] {
         _ = try turn.begin(UUID().uuidString)
         _ = try await turn.step(args,snapshot:{Data([1])},perform:{action,_ in performed.append(action.actionName);return "sent"},
-                                refresh:{_ in ScreenFingerprint(Data([1]))},status:{_ in})
+                                refresh:{_,_ in ScreenFingerprint(Data([1]))},status:{_ in})
         turn.received(turn.pendingCall!)
     }
     precondition(performed == ["click","scroll"])
@@ -449,7 +452,7 @@ private final class DirectFixture {
         let f = DirectFixture()
         defer { f.session.stop() }
         f.firstFrame()
-        f.session.receiptTimeout = 0.1
+        f.session.directTimeLimit = 0.35
         f.input(1)
         f.call("point",["action":"point","x":300,"y":300])
         try await f.waitUntil { !f.session.busy }
@@ -476,6 +479,158 @@ private final class DirectFixture {
         precondition(f.actions.isEmpty && !f.session.busy && f.session.currentActivity.isEmpty)
     }
     print("PASS direct lookup policy, same-run continuation, bounded retries, finish, stop and response timeout")
+}
+
+/// A tool receipt may precede the interruption of its original spoken reply.
+/// The next run can own the same instruction even without a client_event_id.
+@MainActor private func testDesktopHandoff() async throws {
+    let point: JSON = ["action":"point","x":250,"y":400]
+    let click: JSON = ["action":"click","x":250,"y":400]
+    func completeFrame(_ f: DirectFixture, index: Int) async throws {
+        try await f.waitUntil { f.frames.count == index + 1 }
+        f.screenID += 1
+        f.actionFrame(f.frames[index], Data([f.screenID]))
+        f.socket.sentCallbacks.removeFirst()()
+        try await f.waitUntil { !f.session.busy }
+    }
+
+    @discardableResult
+    func handoff(_ f: DirectFixture, openPage: Bool = false) async throws -> String {
+        f.firstFrame()
+        f.input(5)
+        let created: JSON = ["kind":"speech","run_id":"old","turn_id":"5"]
+        let outcome: JSON = ["turn":5,"outcome":"response","run_id":"old"]
+        if !openPage { f.socket.emit("input.completed", outcome) }
+        f.socket.emit("response.created", created)
+        if openPage { f.socket.emit("input.completed", outcome) }
+        f.socket.emit("response.audio.started", created)
+        if openPage {
+            f.call("first", ["action":"open_url","url":"https://example.org/","remaining":"查看内容"])
+            try await f.waitUntil { f.actions == ["open_url"] }
+            f.socket.emit("response.audio.stop", created)
+            try await completeFrame(f, index:0)
+        } else {
+            f.call("first", point)
+            try await f.waitUntil { !f.session.busy }
+            f.socket.emit("response.audio.stop", created)
+        }
+        f.acknowledge()
+        let request = f.socket.events.last!
+        precondition((request["response"] as? JSON)?["call_ids"] as? [String] == ["first"])
+        f.socket.emit("output.transcript.updated", ["run_id":"old","text":"稍等。"])
+        f.socket.emit("response.interrupted", ["run_id":"old","turn_id":5])
+        precondition(f.replies == 1 && !f.session.currentActivity.isEmpty)
+        return request["event_id"] as! String
+    }
+
+    do {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        try await handoff(f, openPage:true)
+        f.socket.emit("response.created", ["run_id":"next","kind":"speech","turn_id":"5"])
+        f.call("wait", ["action":"wait","remaining":"核实网页内容"])
+        precondition(f.session.busy && f.outputs.count == 1)
+        try await completeFrame(f, index:1)
+        f.acknowledge()
+        precondition(f.actions == ["open_url"] && f.outputs.compactMap { $0["call_id"] as? String } == ["first","wait"])
+        precondition(f.replies == 2 && (f.socket.events.last?["response"] as? JSON)?["call_ids"] as? [String] == ["wait"])
+    }
+
+    for explicitEvent in [false,true] {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        let event = try await handoff(f)
+        f.call("unowned", click)
+        precondition(!f.session.busy)
+        let stale: [JSON] = [
+            ["run_id":"old","turn_id":"5"],
+            ["run_id":"back","kind":"backchannel","turn_id":"5"],
+            ["run_id":"foreign","turn_id":"6"],
+            ["run_id":"wrong","turn_id":"5","client_event_id":"stale"]
+        ]
+        for announcement in stale {
+            let owner = announcement["run_id"] as! String
+            f.socket.emit("response.created", announcement)
+            f.call("reject-" + owner, click, run:owner)
+            precondition(!f.session.busy && f.actions.isEmpty, owner)
+        }
+        var next: JSON = ["run_id":"fresh","kind":"speech","turn_id":5]
+        if explicitEvent { next["turn_id"] = "6"; next["client_event_id"] = event }
+        f.socket.emit("response.created", next)
+        f.call("retired", click, run:"old")
+        precondition(!f.session.busy)
+        f.call("allowed", point, run:"fresh")
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        precondition(f.replies == 2 && f.actions.isEmpty)
+    }
+
+    // The cancellation window for a confirmed call includes the replacement
+    // announcement, but ends as soon as another tool owns the task.
+    for cancelFirst in [true, false] {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        try await handoff(f)
+        f.socket.emit("response.created", ["run_id":"next","kind":"speech","turn_id":5])
+        if cancelFirst {
+            f.socket.emit("response.function_call.cancel_requested", ["call_id":"first"])
+            f.call("after-cancel", click, run:"next")
+            precondition(!f.session.busy && f.actions.isEmpty && f.replies == 1)
+        } else {
+            f.call("current", click, run:"next")
+            precondition(f.session.busy)
+            f.socket.emit("response.function_call.cancel_requested", ["call_id":"first"])
+            try await completeFrame(f, index:0)
+            f.acknowledge()
+            precondition(f.actions == ["click"] && f.replies == 2)
+            precondition((f.socket.events.last?["response"] as? JSON)?["call_ids"] as? [String] == ["current"])
+        }
+    }
+
+    do {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        try await handoff(f)
+        f.input(6)
+        f.socket.emit("response.created", ["run_id":"late","kind":"speech","turn_id":5])
+        f.call("late-unowned", click)
+        precondition(!f.session.busy && f.actions.isEmpty && f.replies == 1)
+    }
+
+    do {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        try await handoff(f)
+        // A future turn cannot take over the old task. It can still claim its
+        // own instruction once the server associates the input with this run.
+        f.socket.emit("response.created", ["run_id":"future","kind":"speech","turn_id":6])
+        f.input(6)
+        f.socket.emit("input.completed", ["turn":6,"outcome":"response","run_id":"future"])
+        f.call("new-point", point, run:"future")
+        try await f.waitUntil { !f.session.busy }
+        f.acknowledge()
+        precondition(f.replies == 2 && f.actions.isEmpty)
+        precondition((f.socket.events.last?["response"] as? JSON)?["call_ids"] as? [String] == ["new-point"])
+    }
+
+    for reason in ["stop","pause","new-input","timeout","cancel"] {
+        let f = DirectFixture()
+        defer { f.session.stop() }
+        if reason == "timeout" { f.session.directTimeLimit = 0.35 }
+        try await handoff(f)
+        switch reason {
+        case "stop": f.session.interrupt()
+        case "pause": f.session.togglePause()
+        case "new-input": f.input(6)
+        case "timeout": try await f.waitUntil { f.session.currentActivity.isEmpty }
+        case "cancel": f.socket.emit("response.function_call.cancel_requested", ["call_id":"first"])
+        default: preconditionFailure()
+        }
+        f.socket.emit("response.created", ["run_id":"late","kind":"speech","turn_id":"5"])
+        f.call("late-call", click, run:"late")
+        precondition(!f.session.busy && f.actions.isEmpty && f.replies == 1, reason)
+    }
+    print("PASS desktop handoff after a late caption, turn and event matching, stale runs and cancellation")
 }
 
 /// Reuse the production Session and one socket across complete user tasks.
@@ -600,7 +755,7 @@ private final class DirectFixture {
         g.socket.emit("input.transcript.done",["turn":"2","text":"你好"])
         g.socket.emit("input.completed",["turn":"2","outcome":"no_response","item_id":"chat"])
         precondition(g.replies == 0)
-        g.session.receiptTimeout = 0.1
+        g.session.directTimeLimit = 0.35
         g.socket.emit("input.transcript.done",["turn":"3","text":"打开网页"])
         precondition(g.session.currentActivity == "等待本轮响应")
         try await g.waitUntil { g.session.currentActivity.isEmpty }

@@ -1,10 +1,10 @@
 # OpenSkydive
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [What's new in 0.5.0](CHANGELOG.md)
 
 OpenSkydive is a macOS desktop assistant you can use by voice or text. Ask it to open a page, scroll through the results, and summarize what it sees. Replies appear as captions over your desktop.
 
-**OpenGlide 0.4.2 now supports single-model desktop control.** One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
+**OpenGlide 0.5.0 lets you speak up during a desktop task.** One MOSS API key is enough to talk to the assistant and control your Mac. [MOSS-Live 1.1](https://platform.moss.cn/en/docs/models/moss-live-1.1) watches the shared display, chooses the next action, and checks the updated screen.
 
 | Mode | Who chooses the next action? | API keys |
 | --- | --- | --- |
@@ -126,6 +126,7 @@ The transparent overlay lets clicks pass through and leaves keyboard focus with 
 | --- | --- |
 | Red **结束** or `⌃⌥.` | Cancel the task, end the session, and release audio and capture devices. If the shortcut is unavailable, use **结束会话 (End session)** from the OpenGlide icon in the menu bar. |
 | Hand icon **打断语音并取消任务** | Interrupt speech and cancel the current task while keeping the session open. You can also say `停止操作` or `stop`. Voice recognition takes time, so use the red button for an urgent stop. |
+| Move the mouse during an automatic desktop task | Cancel outstanding actions. Speech can keep playing and the session stays open for a new instruction. Moving to an approval button in manual mode does not cancel the request. |
 | Pause | Cancel the current task and pause desktop control. Screen sharing can continue. Resume and give a new instruction to start again. |
 | Display | Stop sharing and cancel the desktop task. Click again to resume sharing if it was enabled at startup. |
 | Microphone | Mute the microphone stream. The audio device stays active. |
@@ -140,6 +141,16 @@ The app cannot undo input events already sent to macOS. Changing the display lay
 
 MOSS handles the conversation in both modes. For a desktop task, OpenGlide validates each proposed action and asks for approval if you turned off automatic execution. It checks for repeated actions on unchanged screens. Scrolling can continue while new content appears. Animations and very small visual changes can affect these checks.
 
+### Speaking during a task
+
+In both modes, the first transcript fragment puts new desktop input on hold. Look for **正在听补充** in the bar. Try these phrases during a multi-page lookup.
+
+- Say `嗯` to acknowledge the assistant or `现在找到几篇了？` to ask for progress. OpenGlide keeps the task and waits for MOSS to finish handling the aside. An acknowledgement never approves a click.
+- Say `只看大模型相关的` to narrow the search. OpenGlide discards the previous plan and carries forward the action history. Direct control also keeps the original time and step limits.
+- Say `停止操作` to cancel. Move the mouse during automatic control to take over while the assistant keeps speaking.
+
+The client recognizes a small set of Chinese and English phrases. It treats other complete utterances as new instructions. A pending click or keystroke is blocked if a fresh check after speech shows that the screen or foreground app has changed.
+
 ### MOSS 直控 · Direct control
 
 OpenGlide prompts MOSS to use the local `desktop` tool for desktop actions and web lookups. Even if you give no URL, MOSS should search in your Mac’s browser. We haven’t verified a public API setting that disables MOSS’s hosted search.
@@ -149,6 +160,16 @@ With desktop control and live video available, the bar shows **等待本轮响�
 1. MOSS uses the shared screen to request one action through the `desktop` tool. OpenGlide requires live video and a registered tool. If either is unavailable, it blocks desktop actions. You can keep talking or typing.
 2. After the action, OpenGlide waits briefly for the display to settle, selects the latest available frame from the live stream, and forces an H.264 keyframe. It checks that same frame for visible changes and waits for the WebSocket write to finish. It allows about 600 ms for video sampling before returning the tool result. This confirms local transmission. The client cannot verify which frame MOSS decoded or used.
 3. Once MOSS acknowledges the result with the matching `call_id`, OpenGlide asks it to continue the same task. MOSS can track unfinished steps in the optional `remaining` field and use `finish` to report its findings.
+
+On supported servers, MOSS can use the read-only `wait_for_screen` tool for asynchronous observation. If registration fails, OpenGlide retries with `desktop` alone. After an action the client can send a changed frame once it settles. A bounded wait covers static pages and continuous animation.
+
+In full control mode MOSS can request a point or click by exact `target_label` instead of coordinates. OpenGlide uses macOS Accessibility locally to find a unique visible control in the front window, then checks its position again. It skips the action if the lookup is incomplete or ambiguous. The client does not upload the Accessibility tree.
+
+If the network falls behind, a new H.264 keyframe can replace older video frames still waiting to be sent. OpenGlide preserves audio, control messages and frames required to confirm an action.
+
+If speech is interrupted after a tool receipt, the client waits for a replacement reply tied to that request or the same turn. Pausing, stopping, or giving a new instruction cancels the pending step. MOSS response events determine when a reply ends. Silence, speech and captions do not set a per-reply deadline. A submitted tool result still requires a matching receipt within 15 seconds, and the overall task limit still applies.
+
+For an action with a missing coordinate or another correctable formatting mistake, OpenGlide can ask MOSS to correct the same action once per instruction. No input is sent to macOS until the corrected action passes validation. This counts toward the recovery limit below. Permission failures, unsupported apps or shortcuts, and actions already sent to macOS are never retried by this mechanism.
 
 If MOSS skips the browser for a clear lookup request or stops midway through a task, OpenGlide can ask it to resume **up to twice per user instruction**. It skips recovery after an explicit cancellation or refusal. The entire task, including recovery, stays within **24 tool decisions and 110 seconds**. Direct-control tasks make no requests to NorthGate.
 
